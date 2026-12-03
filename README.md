@@ -8,8 +8,7 @@
 
 ## 🌐 Live Platform
 
-🔗 https://lsreborn.in
-🔗 [Alternate](https://lsreborn-project.netlify.app)
+**[Open the community portal](https://lsreborn-project.netlify.app/)**
 
 ---
 
@@ -147,7 +146,7 @@ This significantly improved operational efficiency for the RP server ecosystem.
 
 ```bash
 # Clone repository
-git clone https://github.com/Pranav722/lsreborn-project.git
+git clone https://github.com/pranavattarde/lsreborn-project.git
 
 # Navigate into project
 cd lsreborn-project
