@@ -1,7 +1,8 @@
 // File: frontend/src/App.jsx
-import React, { useState, useEffect, useCallback } from 'react';
-import { ShieldCheck, Menu, X, LogOut as LogoutIcon, Loader2 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Menu, X, LogOut as LogoutIcon, Loader2 } from 'lucide-react';
+import { motion as Motion, AnimatePresence } from 'framer-motion';
+import { currentUser, finishDiscordLogin, getAuthToken, signOut, startDiscordLogin } from './auth';
 
 // Import Components
 import Layout from './components/Layout';
@@ -23,20 +24,28 @@ import JobManagement from './pages/staff/JobManagement';
 import StorePage from './pages/StorePage';
 import LifeAtLSR from './pages/LifeAtLSR';
 
+const pages = new Set(['home', 'news', 'rules', 'apply', 'queue', 'dashboard', 'store', 'life-at-lsr',
+  'quiz', 'apply-pd', 'apply-ems', 'apply-staff', 'job-dashboard']);
+const privatePages = new Set(['apply', 'queue', 'dashboard', 'quiz', 'apply-pd', 'apply-ems', 'apply-staff', 'job-dashboard']);
+
+function pageFromLocation() {
+  const path = window.location.pathname.replace(/^\/|\/$/g, '');
+  return pages.has(path) ? path : 'home';
+}
+
 // --- ERROR BOUNDARY ---
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null, errorInfo: null };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error) {
+  static getDerivedStateFromError() {
     return { hasError: true };
   }
 
   componentDidCatch(error, errorInfo) {
-    this.setState({ error, errorInfo });
-    console.error("Uncaught error:", error, errorInfo);
+    if (import.meta.env.DEV) console.error("Uncaught error:", error, errorInfo);
   }
 
   render() {
@@ -46,14 +55,6 @@ class ErrorBoundary extends React.Component {
           <div className="max-w-2xl w-full bg-gray-900 border border-red-500/30 rounded-xl p-8 shadow-2xl">
             <h1 className="text-3xl font-bold text-red-500 mb-4">Something went wrong.</h1>
             <p className="text-gray-300 mb-6">The application encountered a critical error and could not render.</p>
-            <div className="bg-black/50 p-4 rounded-lg overflow-auto max-h-64 mb-6 border border-gray-800">
-              <code className="text-red-400 font-mono text-sm block mb-2">
-                {this.state.error && this.state.error.toString()}
-              </code>
-              <pre className="text-gray-500 font-mono text-xs whitespace-pre-wrap">
-                {this.state.errorInfo && this.state.errorInfo.componentStack}
-              </pre>
-            </div>
             <button
               onClick={() => window.location.reload()}
               className="px-6 py-3 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold transition-colors"
@@ -70,17 +71,28 @@ class ErrorBoundary extends React.Component {
 }
 
 // --- LOGIN MODAL ---
-const LoginModal = ({ isOpen, onClose }) => {
+const LoginModal = ({ isOpen, onClose, destination }) => {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const login = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await startDiscordLogin(destination);
+    } catch {
+      setError('Open the secure website and enable session storage to log in.');
+      setBusy(false);
+    }
+  };
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Login Required">
       <div className="space-y-4">
         <p className="text-gray-300 text-sm text-center">To access the city services, you need to verify your identity.</p>
-        <a href={`${import.meta.env.VITE_API_URL}/api/auth/discord`} className="w-full flex items-center justify-center space-x-3 text-left p-4 bg-[#5865F2] hover:bg-[#4752C4] rounded-lg transition-all duration-300 shadow-lg shadow-blue-900/20 group">
+        <button type="button" disabled={busy} onClick={login} className="w-full flex items-center justify-center space-x-3 text-left p-4 bg-[#5865F2] hover:bg-[#4752C4] rounded-lg transition-all duration-300 shadow-lg shadow-blue-900/20 group">
           <svg className="w-6 h-6 text-white fill-current" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M20.317 4.36981C18.699 3.50425 16.903 2.83421 15.01 2.33753C14.751 2.68808 14.492 3.03862 14.25 3.375C12.486 2.89885 10.739 2.89885 8.975 3.375C8.733 3.03862 8.474 2.68808 8.215 2.33753C6.322 2.83421 4.526 3.50425 2.909 4.36981C0.933 7.46497 0.25 10.824 0.963 14.048C2.583 15.436 4.483 16.374 6.516 16.968C6.776 16.6174 7.02 16.253 7.246 15.875C6.565 15.5893 5.921 15.2257 5.33 14.7874C5.52 14.6869 5.709 14.5725 5.882 14.4444C9.258 16.6111 14.021 16.6111 17.381 14.4444C17.554 14.5725 17.743 14.6869 17.933 14.7874C17.342 15.2257 16.698 15.5893 16.017 15.875C16.243 16.253 16.487 16.6174 16.747 16.968C18.78 16.374 20.68 15.436 22.3 14.048C23.142 10.226 22.112 6.91912 20.317 4.36981ZM7.422 12.1875C6.533 12.1875 5.806 11.4225 5.806 10.4625C5.806 9.5025 6.533 8.7375 7.422 8.7375C8.311 8.7375 9.038 9.5025 9.038 10.4625C9.038 11.4225 8.311 12.1875 7.422 12.1875ZM15.818 12.1875C14.929 12.1875 14.202 11.4225 14.202 10.4625C14.202 9.5025 14.929 8.7375 15.818 8.7375C16.707 8.7375 17.434 9.5025 17.434 10.4625C17.434 11.4225 16.707 12.1875 15.818 12.1875Z" /></svg>
-          <div>
-            <h3 className="font-bold text-white group-hover:text-gray-100">Login with Discord</h3>
-          </div>
-        </a>
+          <span className="font-bold text-white group-hover:text-gray-100">{busy ? 'Opening Discord…' : 'Login with Discord'}</span>
+        </button>
+        {error && <p role="alert" className="text-red-300">{error}</p>}
       </div>
     </Modal>
   );
@@ -88,13 +100,39 @@ const LoginModal = ({ isOpen, onClose }) => {
 
 // --- MAIN APP COMPONENT ---
 export default function App() {
-  const [page, setPage] = useState('home');
+  const [page, updatePage] = useState(pageFromLocation);
+  const [loginPage, setLoginPage] = useState(null);
+  const [notice, setNotice] = useState('');
+  const authAttempt = useRef(0);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
+
+  const setPage = useCallback((destination) => {
+    if (!pages.has(destination)) return;
+    const path = destination === 'home' ? '/' : `/${destination}`;
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+      window.scrollTo(0, 0);
+    }
+    updatePage(destination);
+    setIsMobileMenuOpen(false);
+    setIsProfileOpen(false);
+  }, []);
+
+  useEffect(() => {
+    const onBack = () => {
+      updatePage(pageFromLocation());
+      setIsMobileMenuOpen(false);
+      setIsProfileOpen(false);
+      setIsLoginModalOpen(false);
+    };
+    window.addEventListener('popstate', onBack);
+    return () => window.removeEventListener('popstate', onBack);
+  }, []);
 
   // Navbar scroll effect
   useEffect(() => {
@@ -105,94 +143,75 @@ export default function App() {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const checkAuthStatus = useCallback(async (tokenToUse = null) => {
-    const storedToken = tokenToUse || localStorage.getItem('authToken');
-    if (storedToken) {
-      try {
-        const response = await fetch(`${import.meta.env.VITE_API_URL}/api/auth/me`, {
-          headers: { 'Authorization': `Bearer ${storedToken}` }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setUser(data);
-        } else {
-          localStorage.removeItem('authToken');
-          setUser(null);
-        }
-      } catch (err) {
-        console.error("Auth check failed:", err);
-        setUser(null);
+  const checkAuthStatus = useCallback(async (initial = false) => {
+    const attempt = ++authAttempt.current;
+    try {
+      const result = initial ? await finishDiscordLogin() : {};
+      if (attempt !== authAttempt.current) return false;
+      if (result.page) setPage(result.page);
+      const hadToken = !!getAuthToken();
+      const profile = await currentUser();
+      if (attempt !== authAttempt.current) return false;
+      setUser(profile);
+      setNotice(result.notice || (hadToken && !profile ? 'Session expired. Please log in again.' : ''));
+      return !!profile;
+    } catch {
+      if (attempt === authAttempt.current) {
+        setNotice(getAuthToken() ? 'Unable to verify Discord right now. Please retry.' : 'Unable to complete sign-in. Please log in again.');
       }
-    } else {
-      setUser(null);
+      return false;
+    } finally {
+      if (attempt === authAttempt.current) setAuthLoading(false);
     }
-    setAuthLoading(false);
-  }, []);
+  }, [setPage]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
-    let tokenToUse = null;
-
-    if (token) {
-      localStorage.setItem('authToken', token);
-      tokenToUse = token;
-      window.history.replaceState({}, document.title, "/");
-    }
-
-    // Handle initial URL routing
-    const path = window.location.pathname.substring(1);
-    if (path && ['news', 'rules', 'apply', 'queue', 'dashboard'].includes(path)) {
-      setPage(path);
-    }
-
-    checkAuthStatus(tokenToUse);
+    checkAuthStatus(true);
+    return () => { authAttempt.current += 1; };
   }, [checkAuthStatus]);
 
-  // Update URL when page changes
+  // Refresh active review permissions when returning to the tab or while
+  // reviewing. A role change must also unmount any private detail dialogs.
   useEffect(() => {
-    const path = page === 'home' ? '/' : `/${page}`;
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
-    }
-  }, [page]);
+    if (!user?.id || !['dashboard', 'job-dashboard'].includes(page)) return;
+    const verify = () => {
+      if (document.visibilityState === 'visible') checkAuthStatus();
+    };
+    const timer = setInterval(verify, 60_000);
+    document.addEventListener('visibilitychange', verify);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', verify);
+    };
+  }, [page, user?.id, checkAuthStatus]);
 
   const handleLogout = () => {
-    localStorage.removeItem('authToken');
+    authAttempt.current += 1;
+    setNotice('');
+    signOut().catch(() => setNotice('Signed out of this tab. The server could not confirm session revocation.'));
     setUser(null);
     setIsProfileOpen(false);
     setPage('home');
   };
 
-  const handleApplyClick = async () => {
+  const openService = async destination => {
     setIsMobileMenuOpen(false);
-    if (user) {
-      await checkAuthStatus();
-      setPage('apply');
+    if (getAuthToken()) {
+      if (await checkAuthStatus()) setPage(destination);
     } else {
+      setLoginPage(destination);
       setIsLoginModalOpen(true);
     }
   };
-
-  const handleQueueClick = async () => {
-    setIsMobileMenuOpen(false);
-    if (user) {
-      await checkAuthStatus();
-      setPage('queue');
-    } else {
-      setIsLoginModalOpen(true);
-    }
-  };
+  const handleApplyClick = () => openService('apply');
+  const handleQueueClick = () => openService('queue');
 
   const NavLink = ({ pageName, children, onClick }) => (
     <a href="#" onClick={(e) => { e.preventDefault(); (onClick || (() => { setPage(pageName); setIsMobileMenuOpen(false); }))() }} className={`nav-link relative px-3 py-2 rounded-md text-sm font-medium transition-colors duration-300 ${page === pageName ? 'text-cyan-400 after:scale-x-100' : 'text-gray-300 hover:text-white'}`}>{children}</a>
   );
 
   const renderCurrentPage = () => {
-    // Admin bypass: If admin, ignore "inGuild" check
-    const isAdmin = user && (user.isAdmin || user.isStaff);
-
-    if (user && !user.inGuild && page !== 'home' && !isAdmin) {
+    if (user && !user.inGuild && privatePages.has(page)) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
           <Card className="text-center max-w-lg mx-auto">
@@ -201,11 +220,13 @@ export default function App() {
             <a href="https://discord.gg/5C8xvCC66x" target="_blank" rel="noopener noreferrer">
               <AnimatedButton className="bg-blue-600">Join Discord</AnimatedButton>
             </a>
+            <button className="block mx-auto mt-4 text-cyan-300" onClick={() => checkAuthStatus()}>Recheck membership</button>
           </Card>
         </div>
       );
     }
 
+    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead].join('/');
     const pageMap = {
       home: <HomePage setPage={setPage} onApplyClick={handleApplyClick} />,
       apply: <ApplicationPage user={user} setPage={setPage} />,
@@ -218,11 +239,11 @@ export default function App() {
       store: <StorePage />,
       'life-at-lsr': <LifeAtLSR user={user} />,
       queue: <QueuePage user={user} setPage={setPage} />,
-      dashboard: <StaffDashboard user={user} setPage={setPage} onLogout={handleLogout} />,
-      'job-dashboard': <JobManagement user={user} />
+      dashboard: <StaffDashboard key={permissionKey} user={user} setPage={setPage} onLogout={handleLogout} />,
+      'job-dashboard': <JobManagement key={permissionKey} user={user} />
     };
 
-    if ((page === 'queue' || page === 'apply') && !user) {
+    if (privatePages.has(page) && !user) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
           <Card className="text-center max-w-lg mx-auto">
@@ -234,7 +255,8 @@ export default function App() {
       );
     }
 
-    if (page === 'dashboard' && (!user || !isStaffOrAdmin)) {
+    if ((page === 'dashboard' && !canReview) ||
+        (page === 'job-dashboard' && !(user.isAdmin || user.isPDLead || user.isEMSLead))) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
           <Card className="text-center max-w-lg mx-auto">
@@ -259,18 +281,15 @@ export default function App() {
     );
   }
 
-  const isStaffOrAdmin = user && (user.isStaff || user.isAdmin);
-  const hasWhitelistedRole = user && (user.isWhitelisted || (Array.isArray(user.roles) && user.roles.includes(import.meta.env.VITE_WHITELISTED_ROLE_ID || "1322674155107127458")) || user.isAdmin || user.isStaff);
-
-  // LOGIC FIX: Always show 'Apply' button. The ApplicationPage will handle role-based access.
-  const showApplyButton = true;
+  const canReview = user && (user.isStaff || user.isAdmin || user.isPDLead || user.isEMSLead);
 
   return (
     <ErrorBoundary>
       <Layout>
         <LoginModal
           isOpen={isLoginModalOpen}
-          onClose={() => setIsLoginModalOpen(false)}
+          destination={loginPage || page}
+          onClose={() => { setIsLoginModalOpen(false); setLoginPage(null); }}
         />
         {/* Custom cursor only on devices with a mouse (desktop) */}
         {typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches && <CustomCursor />}
@@ -287,40 +306,40 @@ export default function App() {
                     <span className="text-xs text-gray-400 uppercase tracking-widest hidden sm:inline-block font-mono border-l border-gray-700 pl-2">LSREBORN</span>
                   </button>
                 </div>
-                <div className="hidden md:flex items-center space-x-8">
+                <div className="hidden xl:flex items-center space-x-2 2xl:space-x-6">
                   <NavLink pageName="home">Home</NavLink>
-                  {showApplyButton && <NavLink pageName="apply" onClick={handleApplyClick}>Apply</NavLink>}
+                  <NavLink pageName="apply" onClick={handleApplyClick}>Apply</NavLink>
                   <NavLink pageName="queue" onClick={handleQueueClick}>Queue</NavLink>
                   <NavLink pageName="rules">Rules</NavLink>
                   <NavLink pageName="news">News</NavLink>
                   <NavLink pageName="store">Store</NavLink>
                   <NavLink pageName="life-at-lsr">Life at LSR</NavLink>
 
-                  {isStaffOrAdmin && (
+                  {canReview && (
                     <NavLink pageName="dashboard">Dashboard</NavLink>
                   )}
 
                   {user ? (
                     <div className="relative ml-4">
-                      <button onClick={() => setIsProfileOpen(!isProfileOpen)} className="flex items-center space-x-2 p-0.5 rounded-full border-2 border-transparent hover:border-cyan-400/50 transition-all duration-300">
-                        <img src={`https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png`} alt="User" className="w-9 h-9 rounded-full object-cover" />
+                      <button aria-label="Profile" aria-expanded={isProfileOpen} onClick={() => setIsProfileOpen(!isProfileOpen)} className="flex items-center space-x-2 p-0.5 rounded-full border-2 border-transparent hover:border-cyan-400/50 transition-all duration-300">
+                        <img src={user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : 'https://cdn.discordapp.com/embed/avatars/0.png'} alt="" className="w-9 h-9 rounded-full object-cover" />
                       </button>
                       <AnimatePresence>
                         {isProfileOpen && (
-                          <motion.div
+                          <Motion.div
                             initial={{ opacity: 0, y: 10, scale: 0.95 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
                             exit={{ opacity: 0, y: 10, scale: 0.95 }}
                             className="absolute right-0 mt-4 w-56 bg-gray-900 border border-cyan-500/20 rounded-xl shadow-2xl shadow-black/50 py-2 z-50 overflow-hidden">
                             <div className="px-4 py-3 border-b border-gray-800">
                               <p className="text-sm text-white font-semibold truncate">{user.username}</p>
-                              <p className="text-xs text-cyan-400 uppercase tracking-wider font-bold">Verified Member</p>
+                              <p className="text-xs text-cyan-400 uppercase tracking-wider font-bold">{user.inGuild ? 'Verified Member' : 'Discord Account'}</p>
                             </div>
                             <button onClick={handleLogout} className="w-full text-left flex items-center px-4 py-3 text-sm text-red-400 hover:bg-red-500/10 transition-colors">
                               <LogoutIcon className="mr-3 h-4 w-4" />
                               Sign Out
                             </button>
-                          </motion.div>
+                          </Motion.div>
                         )}
                       </AnimatePresence>
                     </div>
@@ -330,8 +349,8 @@ export default function App() {
                 </div>
 
                 {/* Mobile Menu Button */}
-                <div className="-mr-2 flex md:hidden">
-                  <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="bg-gray-800/50 inline-flex items-center justify-center p-2 rounded-md text-gray-400 hover:text-white hover:bg-gray-700 focus:outline-none">
+                <div className="-mr-2 flex xl:hidden">
+                  <button aria-expanded={isMobileMenuOpen} onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="bg-gray-800/50 inline-flex items-center justify-center p-2 rounded-md text-gray-400 hover:text-white hover:bg-gray-700 focus:outline-none">
                     <span className="sr-only">Open main menu</span>
                     {isMobileMenuOpen ? <X className="block h-6 w-6" /> : <Menu className="block h-6 w-6" />}
                   </button>
@@ -342,22 +361,22 @@ export default function App() {
             {/* Mobile Menu */}
             <AnimatePresence>
               {isMobileMenuOpen && (
-                <motion.div
+                <Motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
-                  className="md:hidden bg-gray-950/95 backdrop-blur-xl border-b border-cyan-500/10 overflow-hidden"
+                  className="xl:hidden bg-gray-950/95 backdrop-blur-xl border-b border-cyan-500/10 overflow-hidden"
                 >
                   <div className="px-4 pt-2 pb-6 space-y-1">
                     <NavLink pageName="home">Home</NavLink>
-                    {showApplyButton && <NavLink pageName="apply" onClick={handleApplyClick}>Apply</NavLink>}
+                    <NavLink pageName="apply" onClick={handleApplyClick}>Apply</NavLink>
                     <NavLink pageName="queue" onClick={handleQueueClick}>Queue</NavLink>
                     <NavLink pageName="rules">Rules</NavLink>
                     <NavLink pageName="news">News</NavLink>
                     <NavLink pageName="store">Store</NavLink>
                     <NavLink pageName="life-at-lsr">Life at LSR</NavLink>
 
-                    {isStaffOrAdmin && (
+                    {canReview && (
                       <NavLink pageName="dashboard">Staff Dashboard</NavLink>
                     )}
                     {user ? (
@@ -368,10 +387,18 @@ export default function App() {
                       <button onClick={() => { setIsLoginModalOpen(true); setIsMobileMenuOpen(false); }} className="w-full mt-4 bg-cyan-600 text-white px-4 py-3 rounded-lg font-bold">Login</button>
                     )}
                   </div>
-                </motion.div>
+                </Motion.div>
               )}
             </AnimatePresence>
           </nav>
+
+          {notice && (
+            <div role="status" className="fixed top-24 self-center z-50 max-w-[90vw] px-4 py-3 bg-gray-900 text-white border border-cyan-500/30 rounded-xl">
+              {notice}
+              {getAuthToken() && <button onClick={() => checkAuthStatus()} className="ml-3 text-cyan-300">Retry</button>}
+              <button onClick={() => setNotice('')} aria-label="Dismiss" className="ml-3 text-gray-300">×</button>
+            </div>
+          )}
 
           {/* Content Wrapper: Only apply padding if NOT on home page */}
           <div className={page === 'home' ? '' : 'pt-24 px-4 sm:px-6 md:px-8 lg:px-10 xl:px-12 2xl:px-16 w-full'}>

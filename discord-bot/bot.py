@@ -1,200 +1,245 @@
-# File: discord-bot/bot.py
-
-# =========================
-# ====== CONFIG ONLY ======
-# =========================
-# Fill these values. Only this section needs editing.
-
-BOT_TOKEN = "YOUR_BOT_TOKEN"
-
-# Discord Server (Guild) and channels/roles
-GUILD_ID = 1322660458888695818
-TARGET_CHANNEL_ID = 1411033400541708339
-
-# --- Role IDs ---
-APPLICATION_ROLE_ID = 1409618880984252596
-PREMIUM_APPLICANT_ROLE_ID = 1409618965914845286
-WAITING_FOR_APPROVAL_ROLE_ID = 1411030428126675085
-WHITELISTED_ROLE_ID = 1322674155107127458
-COOLDOWN_ROLE_ID = 1411034610086842471
-
-# MySQL connection
-MYSQL_HOST = "lsreborn-db-lsreborn-project.d.aivencloud.com"
-MYSQL_PORT = 26342
-MYSQL_USER = "avnadmin"
-MYSQL_PASSWORD = "AVNS_cKRmttkqfB5THos3bSX"
-MYSQL_DATABASE = "defaultdb"
-
-# Poll interval (seconds) for checking the database
-POLL_SECONDS = 10
-
-# Message templates
-MESSAGE_TEMPLATES = {
-    "accepted": {
-        "title": "🎉 Application Approved",
-        "description": "Congratulations {member_mention}, your application has been approved!",
-        "color": 0x00FF00,
-        "image_url": "https://media.discordapp.net/attachments/1322653001814376508/1326967048181645405/Accepted.png?ex=68b335de&is=68b1e45e&hm=647529993b01965fd652d1e6dd56f97686b77b7ecba4cad1fb15f57fa8acca47&"
-    },
-    "rejected": {
-        "title": "🚫 Application Rejected",
-        "description": "Hello {member_mention}, your application has been rejected.\nReason: {reason}",
-        "color": 0xFF0000,
-        "image_url": "https://media.discordapp.net/attachments/1322653001814376508/1326967049972355153/Rejected.png?ex=68b335de&is=68b1e45e&hm=4db37f953297c49356fbd0da089b53186b12d9ee63665d99bd3d68c767f1ab6e&"
-    }
-}
-
-# =========================
-# ====== BOT LOGIC ========
-# =========================
+"""Optional single-worker Discord role synchronizer. Configuration is environment-only."""
 
 import asyncio
+from contextlib import contextmanager
 import logging
-import sys
-from datetime import datetime, timedelta
+import os
+from pathlib import Path
+import ssl
+from tempfile import TemporaryDirectory
 
-import pymysql
 import discord
-from discord.ext import commands, tasks
+from discord.ext import tasks
+import pymysql
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s", stream=sys.stdout)
 log = logging.getLogger("app-bot")
-
 intents = discord.Intents.default()
 intents.members = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+
+
+def required(name, fallback=None):
+    value = os.getenv(name) or (os.getenv(fallback) if fallback else None)
+    if not value or not value.strip():
+        raise RuntimeError(f"Set {name} before starting the Discord service.")
+    return value.strip()
+
+
+def database_engine():
+    engine = os.getenv("DB_ENGINE", "mysql").strip().lower()
+    if engine in {"postgres", "postgresql"}:
+        return "postgres"
+    if engine == "mysql":
+        return engine
+    raise RuntimeError("DB_ENGINE must be mysql or postgres.")
+
+
+@contextmanager
+def postgres_ca(ca, path):
+    # libpq reads certificates from a file during the TLS handshake.
+    if ca:
+        with TemporaryDirectory(prefix="lsr-bot-ca-") as directory:
+            pem = Path(directory) / "ca.pem"
+            pem.write_bytes(ca.encode("ascii"))
+            yield str(pem)
+    else:
+        yield str(path)
+
 
 def db_connect():
-    return pymysql.connect(host=MYSQL_HOST, port=MYSQL_PORT, user=MYSQL_USER, password=MYSQL_PASSWORD, database=MYSQL_DATABASE, autocommit=True, cursorclass=pymysql.cursors.DictCursor)
+    postgres = database_engine() == "postgres"
+    ca = os.getenv("DB_SSL_CA", "").replace("\\n", "\n")
+    path = os.getenv("DB_SSL_CA_PATH") or Path(__file__).resolve().parents[1] / "Backend" / "ca.pem"
+    config = dict(
+        host=required("DB_HOST"), port=int(os.getenv("DB_PORT") or (5432 if postgres else 3306)),
+        user=required("DB_USER"), password=required("DB_PASSWORD"),
+        connect_timeout=5, autocommit=True,
+    )
+    if postgres:
+        import psycopg
+        from psycopg.rows import dict_row
+        with postgres_ca(ca, path) as root:
+            return psycopg.connect(
+                **config, dbname=required("DB_NAME"), row_factory=dict_row,
+                sslmode="verify-full", sslrootcert=root,
+                options="-c timezone=UTC -c statement_timeout=8000",
+            )
 
-async def manage_roles(member, *, add_roles=None, remove_roles=None, reason=""):
-    if not member: return
-    if add_roles:
-        await member.add_roles(*[r for r in add_roles if r], reason=reason)
-    if remove_roles:
-        await member.remove_roles(*[r for r in remove_roles if r], reason=reason)
+    context = ssl.create_default_context(
+        cadata=ca or None,
+        cafile=None if ca else str(path),
+    )
+    return pymysql.connect(
+        **config, database=required("DB_NAME"), ssl=context,
+        read_timeout=8, write_timeout=8, cursorclass=pymysql.cursors.DictCursor,
+        init_command="SET time_zone = '+00:00'",
+    )
+
+
+def _query(sql, args):
+    # No database socket is held while waiting on Discord.
+    with db_connect() as connection, connection.cursor() as cursor:
+        cursor.execute(sql, args)
+        # psycopg.execute returns the cursor, while pymysql.execute returns a count.
+        return cursor.fetchall() if cursor.description else cursor.rowcount
+
+
+async def query(sql, *args):
+    return await asyncio.to_thread(_query, sql, args)
+
+
+async def save_applicant(discord_id, username, original):
+    insert = ("INSERT INTO discord_users (discord_id, username, original_applicant_role_id) "
+              "VALUES (%s, %s, %s) ")
+    if database_engine() == "postgres":
+        await query(
+            insert + "ON CONFLICT (discord_id) DO UPDATE SET username=EXCLUDED.username, "
+            "original_applicant_role_id=COALESCE(EXCLUDED.original_applicant_role_id, "
+            "discord_users.original_applicant_role_id)",
+            discord_id, username, original,
+        )
+    else:
+        await query(
+            insert + "ON DUPLICATE KEY UPDATE username=%s, "
+            "original_applicant_role_id=COALESCE(%s, original_applicant_role_id)",
+            discord_id, username, original, username, original,
+        )
+
+
+async def save_cooldown(discord_id, username):
+    insert = "INSERT INTO discord_users (discord_id, username, cooldown_expiry) "
+    if database_engine() == "postgres":
+        sql = (insert + "VALUES (%s, %s, CURRENT_TIMESTAMP + INTERVAL '24 hours') "
+               "ON CONFLICT (discord_id) DO UPDATE SET cooldown_expiry="
+               "COALESCE(discord_users.cooldown_expiry, EXCLUDED.cooldown_expiry)")
+    else:
+        sql = (insert + "VALUES (%s, %s, UTC_TIMESTAMP() + INTERVAL 24 HOUR) ON DUPLICATE KEY UPDATE "
+               "cooldown_expiry=COALESCE(cooldown_expiry, UTC_TIMESTAMP() + INTERVAL 24 HOUR)")
+    await query(sql, discord_id, username)
+
 
 async def resolve_member(guild, discord_id):
-    member = guild.get_member(discord_id)
+    member = guild.get_member(int(discord_id))
     if member is None:
         try:
-            member = await guild.fetch_member(discord_id)
+            member = await guild.fetch_member(int(discord_id))
         except discord.NotFound:
             return None
     return member
 
-@tasks.loop(seconds=POLL_SECONDS)
-async def check_new_submissions():
-    await bot.wait_until_ready()
-    guild = bot.get_guild(GUILD_ID)
-    if not guild: return
 
-    conn = db_connect()
+def role(guild, env_name):
+    result = guild.get_role(int(required(env_name)))
+    if result is None:
+        raise RuntimeError(f"{env_name} does not exist in the configured guild.")
+    return result
+
+
+async def process_application(guild, row):
+    discord_id = str(row["discordId"])
+    member = await resolve_member(guild, discord_id)
+    if not member:
+        return
+    status = row["status"]
+    waiting = role(guild, "WAITING_FOR_APPROVAL_ROLE_ID")
+    if status == "pending":
+        applicant = role(guild, "APPLICATION_ROLE_ID")
+        premium = role(guild, "PREMIUM_APPLICANT_ROLE_ID")
+        original = next((str(r.id) for r in (premium, applicant) if r in member.roles), None)
+        await save_applicant(discord_id, member.name, original)
+        await member.add_roles(waiting, reason="Application submitted")
+        await member.remove_roles(applicant, premium, reason="Application submitted")
+    else:
+        # The API normally completes decisions with notified=1. Only pending
+        # delivery rows are eligible here, including legacy decisions.
+        channel = guild.get_channel(int(required("TARGET_CHANNEL_ID")))
+        if channel is None:
+            raise RuntimeError("Decision channel unavailable")
+        if status == "approved":
+            await member.add_roles(role(guild, "WHITELISTED_ROLE_ID"), reason="Application approved")
+        else:
+            await save_cooldown(discord_id, member.name)
+            await member.add_roles(role(guild, "COOLDOWN_ROLE_ID"), reason="Application rejected")
+        await member.remove_roles(waiting, reason="Application reviewed")
+        await channel.send(embed=discord.Embed(
+            title=f"Application {status}",
+            description=f"{member.mention}, your LSReborn application has been {status}.",
+            color=0x00AA66 if status == "approved" else 0xAA3333,
+        ))
+    changed = await query(
+        "UPDATE applications SET notified=1 WHERE id=%s AND status=%s AND notified=0", row["id"], status
+    )
+    if not changed and status == "pending":
+        # A staff decision won the race. Never mark that decision as delivered.
+        await member.remove_roles(waiting, reason="Application already reviewed")
+
+
+async def process_cooldown(guild, row):
+    discord_id = str(row["discord_id"])
+    member = await resolve_member(guild, discord_id)
+    if not member:
+        return
+    # Only restore known application roles. Legacy rows may contain the string "None".
+    original = str(row["original_applicant_role_id"])
+    allowed = {required("APPLICATION_ROLE_ID"), required("PREMIUM_APPLICANT_ROLE_ID")}
+    if original in allowed and role(guild, "WHITELISTED_ROLE_ID") not in member.roles:
+        restore = guild.get_role(int(original))
+        if restore is None:
+            raise RuntimeError("Applicant role no longer exists")
+        await member.add_roles(restore, reason="Cooldown expired")
+    await member.remove_roles(role(guild, "COOLDOWN_ROLE_ID"), reason="Cooldown expired")
+    await query("UPDATE discord_users SET cooldown_expiry=NULL, original_applicant_role_id=NULL "
+                "WHERE discord_id=%s AND cooldown_expiry=%s", discord_id, row["cooldown_expiry"])
+
+
+async def process_rows(sql, handler):
+    guild = bot.get_guild(int(required("ACTIVE_GUILD_ID", "GUILD_ID")))
+    if not guild:
+        return
+    for row in await query(sql):
+        try:
+            await handler(guild, row)
+        except Exception as error:
+            log.warning("Role sync deferred (%s)", type(error).__name__)
+
+
+@tasks.loop(seconds=15)
+async def check_applications():
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM applications WHERE status = 'pending' AND notified = 0")
-            for row in cur.fetchall():
-                discord_id = int(row['discordId'])
-                member = await resolve_member(guild, discord_id)
-                if not member: continue
+        discord_column = 'discordid AS "discordId"' if database_engine() == "postgres" else "discordId"
+        await process_rows(
+            f"SELECT id, {discord_column}, status FROM applications WHERE notified=0 "
+            "AND status IN ('pending','approved','rejected') ORDER BY id", process_application,
+        )
+    except Exception as error:
+        log.warning("Application sync unavailable (%s), retrying", type(error).__name__)
 
-                log.info(f"Processing new submission from {member.name}...")
-                
-                app_role = guild.get_role(APPLICATION_ROLE_ID)
-                prem_app_role = guild.get_role(PREMIUM_APPLICANT_ROLE_ID)
-                waiting_role = guild.get_role(WAITING_FOR_APPROVAL_ROLE_ID)
-                
-                original_role_id = None
-                if prem_app_role in member.roles:
-                    original_role_id = PREMIUM_APPLICANT_ROLE_ID
-                elif app_role in member.roles:
-                    original_role_id = APPLICATION_ROLE_ID
-
-                # Update or create user record in discord_users table
-                cur.execute(
-                    "INSERT INTO discord_users (discord_id, username, original_applicant_role_id) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE username=%s, original_applicant_role_id=%s",
-                    (str(discord_id), member.name, str(original_role_id), member.name, str(original_role_id))
-                )
-
-                await manage_roles(member, add_roles=[waiting_role], remove_roles=[app_role, prem_app_role], reason="Application Submitted")
-                
-                cur.execute("UPDATE applications SET notified = 1 WHERE id = %s", (row['id'],))
-    finally:
-        conn.close()
-
-@tasks.loop(seconds=POLL_SECONDS)
-async def check_final_decisions():
-    await bot.wait_until_ready()
-    guild = bot.get_guild(GUILD_ID)
-    channel = bot.get_channel(TARGET_CHANNEL_ID)
-    if not guild or not channel: return
-
-    conn = db_connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM applications WHERE status IN ('approved', 'rejected') AND notified = 0")
-            for row in cur.fetchall():
-                discord_id = int(row['discordId'])
-                member = await resolve_member(guild, discord_id)
-                if not member: continue
-
-                status = row['status']
-                log.info(f"Processing '{status}' decision for {member.name}...")
-
-                waiting_role = guild.get_role(WAITING_FOR_APPROVAL_ROLE_ID)
-                
-                if status == 'approved':
-                    whitelisted_role = guild.get_role(WHITELISTED_ROLE_ID)
-                    await manage_roles(member, add_roles=[whitelisted_role], remove_roles=[waiting_role], reason="Application Approved")
-                    embed = discord.Embed.from_dict(MESSAGE_TEMPLATES['accepted'])
-                    embed.description = MESSAGE_TEMPLATES['accepted']['description'].format(member_mention=member.mention)
-                else: # Rejected
-                    cooldown_role = guild.get_role(COOLDOWN_ROLE_ID)
-                    await manage_roles(member, add_roles=[cooldown_role], remove_roles=[waiting_role], reason="Application Rejected")
-                    
-                    cooldown_hours = 24 # Or get from DB if you store it
-                    expiry_time = datetime.utcnow() + timedelta(hours=cooldown_hours)
-                    cur.execute("UPDATE discord_users SET cooldown_expiry = %s WHERE discord_id = %s", (expiry_time, str(discord_id)))
-                    
-                    embed = discord.Embed.from_dict(MESSAGE_TEMPLATES['rejected'])
-                    embed.description = MESSAGE_TEMPLATES['rejected']['description'].format(member_mention=member.mention, reason=row['reason'])
-
-                await channel.send(embed=embed)
-                cur.execute("UPDATE applications SET notified = 1 WHERE id = %s", (row['id'],))
-    finally:
-        conn.close()
 
 @tasks.loop(minutes=5)
 async def check_cooldowns():
-    await bot.wait_until_ready()
-    guild = bot.get_guild(GUILD_ID)
-    if not guild: return
-
-    conn = db_connect()
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM discord_users WHERE cooldown_expiry IS NOT NULL AND cooldown_expiry < NOW()")
-            for row in cur.fetchall():
-                discord_id = int(row['discord_id'])
-                member = await resolve_member(guild, discord_id)
-                if not member: continue
+        await process_rows(
+            "SELECT discord_id, original_applicant_role_id, cooldown_expiry FROM discord_users "
+            "WHERE cooldown_expiry < CURRENT_TIMESTAMP", process_cooldown,
+        )
+    except Exception as error:
+        log.warning("Cooldown sync unavailable (%s), retrying", type(error).__name__)
 
-                log.info(f"Cooldown expired for {member.name}. Re-granting applicant role.")
-                
-                cooldown_role = guild.get_role(COOLDOWN_ROLE_ID)
-                original_app_role = guild.get_role(int(row['original_applicant_role_id']))
-
-                await manage_roles(member, add_roles=[original_app_role], remove_roles=[cooldown_role], reason="Cooldown Expired")
-                
-                cur.execute("UPDATE discord_users SET cooldown_expiry = NULL WHERE discord_id = %s", (str(discord_id),))
-    finally:
-        conn.close()
 
 @bot.event
 async def on_ready():
-    log.info(f"Logged in as {bot.user}")
-    check_new_submissions.start()
-    check_final_decisions.start()
-    check_cooldowns.start()
+    for worker in (check_applications, check_cooldowns):
+        if not worker.is_running():
+            worker.start()
 
-bot.run(BOT_TOKEN)
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    database_engine()
+    for key in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        required(key)
+    for key in ("TARGET_CHANNEL_ID", "APPLICATION_ROLE_ID", "PREMIUM_APPLICANT_ROLE_ID",
+                "WAITING_FOR_APPROVAL_ROLE_ID", "WHITELISTED_ROLE_ID", "COOLDOWN_ROLE_ID"):
+        int(required(key))
+    int(required("ACTIVE_GUILD_ID", "GUILD_ID"))
+    bot.run(required("ACTIVE_BOT_TOKEN", "DISCORD_BOT_TOKEN"))

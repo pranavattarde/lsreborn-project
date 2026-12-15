@@ -7,29 +7,29 @@ import JobManagement from './JobManagement';
 import CatalogManagement from './CatalogManagement';
 
 const StaffDashboard = ({ user, setPage, onLogout }) => {
-    const [dashboardPage, setDashboardPage] = useState('apps');
+    const { isAdmin, isStaff, isPDLead, isEMSLead } = user;
+    const canReviewCitizenship = isAdmin || isStaff;
+    const canReviewDepartments = isAdmin || isPDLead || isEMSLead;
+    const [dashboardPage, setDashboardPage] = useState(canReviewCitizenship ? 'apps' : 'jobs');
 
-    // Defensive check for roles
-    const isAdmin = user && (user.isAdmin || (Array.isArray(user.roles) && user.roles.includes(import.meta.env.VITE_LSR_ADMIN_ROLE_ID || "1323071939476066344")) || user.id === "444043711094194200");
-
-    const NavItem = ({ icon: Icon, label, pageName }) => (
+    const NavItem = ({ icon, label, pageName }) => (
         <button
             onClick={() => setDashboardPage(pageName)}
             className={`flex items-center space-x-3 px-4 py-3 rounded-lg w-full text-left transition-colors ${dashboardPage === pageName ? 'bg-cyan-500/20 text-cyan-300' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}
         >
-            <Icon size={20} />
+            {icon}
             <span>{label}</span>
         </button>
     );
 
     const renderPage = () => {
         switch (dashboardPage) {
-            case 'apps': return <AppManagement user={user} />;
-            case 'jobs': return <JobManagement user={user} />;
+            case 'apps': return canReviewCitizenship ? <AppManagement user={user} /> : <AccessDenied />;
+            case 'jobs': return canReviewDepartments ? <JobManagement user={user} /> : <AccessDenied />;
             case 'catalog': return isAdmin ? <CatalogManagement user={user} /> : <AccessDenied />;
             case 'settings': return isAdmin ? <SettingsPanel user={user} /> : <AccessDenied />;
             case 'logs': return isAdmin ? <AuditLogs user={user} /> : <AccessDenied />;
-            default: return <AppManagement user={user} />;
+            default: return <AccessDenied />;
         }
     };
 
@@ -48,11 +48,11 @@ const StaffDashboard = ({ user, setPage, onLogout }) => {
                     <h2 className="text-xl font-bold text-white">Staff Panel</h2>
                 </div>
                 <nav className="space-y-2">
-                    <NavItem icon={FileText} label="Citizenship Apps" pageName="apps" />
-                    {(isAdmin || user.isPDLead || user.isEMSLead) && <NavItem icon={Briefcase} label="Departments" pageName="jobs" />}
-                    {isAdmin && <NavItem icon={ShoppingBag} label="Catalogue" pageName="catalog" />}
-                    {isAdmin && <NavItem icon={Settings} label="Settings" pageName="settings" />}
-                    {isAdmin && <NavItem icon={BookUser} label="Audit Logs" pageName="logs" />}
+                    {canReviewCitizenship && <NavItem icon={<FileText size={20} />} label="Citizenship Apps" pageName="apps" />}
+                    {canReviewDepartments && <NavItem icon={<Briefcase size={20} />} label="Departments" pageName="jobs" />}
+                    {isAdmin && <NavItem icon={<ShoppingBag size={20} />} label="Catalogue" pageName="catalog" />}
+                    {isAdmin && <NavItem icon={<Settings size={20} />} label="Settings" pageName="settings" />}
+                    {isAdmin && <NavItem icon={<BookUser size={20} />} label="Audit Logs" pageName="logs" />}
                 </nav>
                 <div className="mt-auto pt-8">
                     <p className="text-sm text-gray-400">Logged in as <span className="font-bold text-white">{user.username}</span></p>
@@ -65,7 +65,7 @@ const StaffDashboard = ({ user, setPage, onLogout }) => {
                     </button>
                 </div>
             </aside>
-            <main className="flex-1 p-6 sm:p-8 lg:p-10 overflow-y-auto max-h-screen">{renderPage()}</main>
+            <main className="min-w-0 flex-1 py-6 sm:p-8 lg:p-10 md:overflow-y-auto md:max-h-screen">{renderPage()}</main>
         </div>
     );
 };

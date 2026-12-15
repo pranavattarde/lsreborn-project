@@ -1,0 +1,81 @@
+const { transaction } = require('./operations');
+const db = require('./db');
+
+// PostgreSQL stores these instants as TIMESTAMPTZ. MySQL DATETIME is UTC.
+const sqlNow = db.isPostgres ? 'statement_timestamp()' : 'UTC_TIMESTAMP()';
+const sqlCooldown = sqlNow + (db.isPostgres ? " + INTERVAL '24 hours'" : ' + INTERVAL 24 HOUR');
+const sqlMinuteAgo = sqlNow + (db.isPostgres ? " - INTERVAL '1 minute'" : ' - INTERVAL 1 MINUTE');
+const sqlUpdateUser = db.isPostgres ? 'ON CONFLICT (discord_id) DO UPDATE SET' : 'ON DUPLICATE KEY UPDATE';
+
+function fail(status, publicMessage) {
+    throw Object.assign(new Error(publicMessage), { status, publicMessage });
+}
+function field(value, label, limit = 4000) {
+    if (typeof value !== 'string' || !value.trim() || value.length > limit) {
+        fail(400, 'Please provide ' + label + ' (up to ' + limit + ' characters).');
+    }
+    return value.trim();
+}
+function age(value) {
+    if (!['string','number'].includes(typeof value) || !/^[1-9][0-9]{0,2}$/.test(String(value)) || Number(value) > 120) {
+        fail(400, 'Please enter a valid age in years.');
+    }
+    return Number(value);
+}
+async function submit(user, type, mode, save) {
+    return transaction(async conn => {
+        const [[setting]] = await conn.query('SELECT is_open, type FROM form_settings WHERE form_name = ? FOR SHARE', [type]);
+        if (!setting || (!user.isAdmin && (!setting.is_open || (type === 'whitelist' && setting.type !== mode)))) {
+            fail(403, 'This form is unavailable. Please check the application center.');
+        }
+        if (!user.isAdmin && type !== 'whitelist') {
+            if (!user.isStaff && !user.isWhitelisted) fail(403, 'Whitelist required.');
+            const roles = [process.env.POLICE_ROLE_ID || process.env.SALE_ROLE_ID || process.env.SALES_ROLE_ID || '1409962915091578920', process.env.EMS_ROLE_ID || '1409963165751574618'];
+            if (type !== 'staff' && roles.some(id => user.roles.includes(id))) fail(403, 'Already in PD or EMS.');
+        }
+        if (!user.isAdmin && type === 'whitelist' && user.isWhitelisted) fail(403, 'You are already whitelisted.');
+        // A row lock per Discord ID serializes parallel submissions by one person only.
+        await conn.query(`INSERT INTO discord_users (discord_id, username) VALUES (?, ?) ${sqlUpdateUser} username = ?`,
+            [user.id, user.username, user.username]);
+        const [[record]] = await conn.query(`SELECT cooldown_expiry > ${sqlNow} AS cooling FROM discord_users WHERE discord_id = ? FOR UPDATE`, [user.id]);
+        if (type === 'whitelist' && record.cooling && !user.isAdmin) fail(403, 'Your 24-hour application cooldown is still active.');
+        const table = type === 'whitelist' ? 'applications' : type + '_applications';
+        const column = type === 'whitelist' ? 'discordId' : 'discord_id';
+        // The first snapshot read follows the per-user lock above, so it sees an
+        // earlier submission by this player. Locking absent applications here
+        // would also lock gaps where unrelated players need to insert rows.
+        const [[pending]] = await conn.query("SELECT id FROM " + table + " WHERE " + column + " = ? AND status = 'pending' LIMIT 1", [user.id]);
+        if (pending) fail(409, 'You already have a pending application.');
+        if (type === 'whitelist' && !user.isAdmin) {
+            const [[approved]] = await conn.query(
+                `SELECT id FROM applications WHERE discordId=? AND status='approved' AND (notified=0 OR submittedAt > ${sqlMinuteAgo}) LIMIT 1`, [user.id]);
+            if (approved) fail(409, 'Already approved. Please wait for the Discord role to sync.');
+        }
+        return save(conn);
+    });
+}
+
+async function discord(path, method, body) {
+    const token = (process.env.ACTIVE_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '').trim().replace(/^Bot\s+/i, '');
+    if (!token) return false;
+    try {
+        const res = await fetch('https://discord.com/api/v10' + path, {
+            method, headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json' },
+            redirect: 'error', signal: AbortSignal.timeout(5000),
+            body: body ? JSON.stringify({ ...body, allowed_mentions: { parse: [] } }) : undefined
+        });
+        await res.body?.cancel();
+        if (!res.ok) console.warn('Discord delivery unavailable', res.status);
+        return res.ok;
+    } catch { return false; }
+}
+function role(id, roleId, method = 'PUT') {
+    if (!roleId) return Promise.resolve(false);
+    const guild = process.env.ACTIVE_GUILD_ID || process.env.GUILD_ID || '1322660458888695818';
+    return discord('/guilds/' + guild + '/members/' + id + '/roles/' + roleId, method);
+}
+function notify(channel, content) {
+    return channel ? discord('/channels/' + channel + '/messages', 'POST', { content }) : Promise.resolve(false);
+}
+const whitelistRole = process.env.WHITELISTED_ROLE_ID || '1322674155107127458';
+module.exports = { age, fail, field, submit, notify, role, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser };

@@ -25,3 +25,5 @@ dist-ssr
 node_modules
 .env
 .DS_Store
+qa/e2e-report.json
+qa/fail-*.png

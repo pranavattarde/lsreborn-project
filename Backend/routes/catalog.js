@@ -1,195 +1,138 @@
 const router = require('express').Router();
+const crypto = require('node:crypto');
+const fetch = require('node-fetch');
 const db = require('../db');
 const { isAuthenticated } = require('../middleware/auth');
+const { adminOnly, transaction } = require('../operations');
+const { recordAudit } = require('../audit');
 
-// Middleware to verify admin permissions
-const isAdmin = (req, res, next) => {
-    if (req.user && (req.user.isAdmin || req.user.id === "444043711094194200")) {
-        return next();
+router.initialize = async () => {
+    await db.query(`CREATE TABLE IF NOT EXISTS catalog_items (
+        id ${db.isPostgres ? 'SERIAL' : 'INT AUTO_INCREMENT'} PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        description TEXT,
+        price_coins INT NOT NULL DEFAULT 0,
+        currency VARCHAR(20) DEFAULT 'LSR_COINS',
+        image_url VARCHAR(500) NOT NULL,
+        category VARCHAR(50) DEFAULT 'General',
+        created_at ${db.isPostgres ? 'TIMESTAMPTZ' : 'TIMESTAMP'} DEFAULT CURRENT_TIMESTAMP
+    )${db.isPostgres ? '' : ' ENGINE=InnoDB'}`);
+    if (db.isPostgres) {
+        await db.query("ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS currency VARCHAR(20) DEFAULT 'LSR_COINS'");
+        return;
     }
-    return res.status(403).json({ message: "Forbidden: Admin access required" });
-};
-
-// Initialize Table
-const initializeCatalogTable = async () => {
-    try {
-        await db.query(`
-            CREATE TABLE IF NOT EXISTS catalog_items (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                name VARCHAR(255) NOT NULL,
-                description TEXT,
-                price_coins INT NOT NULL DEFAULT 0,
-                currency VARCHAR(20) DEFAULT 'LSR_COINS',
-                image_url VARCHAR(500) NOT NULL,
-                category VARCHAR(50) DEFAULT 'General',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        `);
-        // Safely add currency column if missing on pre-existing table
+    const [columns] = await db.query("SHOW COLUMNS FROM catalog_items LIKE 'currency'");
+    if (!columns.length) {
         try {
-            await db.query(`ALTER TABLE catalog_items ADD COLUMN currency VARCHAR(20) DEFAULT 'LSR_COINS'`);
-        } catch (colErr) {
-            // Column already exists
+            await db.query("ALTER TABLE catalog_items ADD COLUMN currency VARCHAR(20) DEFAULT 'LSR_COINS'");
+        } catch (error) {
+            if (error.code !== 'ER_DUP_FIELDNAME') throw error;
         }
-        console.log("[CATALOG] Table catalog_items initialized successfully.");
-    } catch (e) {
-        console.error("[CATALOG] Table Init Error:", e);
     }
 };
 
-initializeCatalogTable();
+function validImageUrl(value) {
+    if (typeof value !== 'string' || value.length > 500 || !URL.canParse(value)) return false;
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+}
 
-const fetch = require('node-fetch');
-const crypto = require('crypto');
+function validImage(image) {
+    if (typeof image !== 'string' || image.length > 7 * 1024 * 1024) return false;
+    const parts = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image);
+    if (!parts || parts[2].length % 4 !== 0) return false;
+    const bytes = Buffer.from(parts[2], 'base64');
+    if (bytes.length > 5 * 1024 * 1024 || bytes.length < 12) return false;
+    if (parts[1] === 'png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
+    if (parts[1] === 'jpeg') return bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
+    return bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+}
 
-// POST upload image directly to Cloudinary API (Admin only)
-router.post('/upload', isAuthenticated, isAdmin, async (req, res) => {
-    const { image, upload_preset } = req.body;
-    if (!image) {
-        return res.status(400).json({ message: "Image data is required." });
-    }
-
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "n8ql5bui";
+router.post('/upload', isAuthenticated, adminOnly, async (req, res) => {
+    const { image } = req.body || {};
+    if (!validImage(image)) return res.status(400).json({ message: 'Use a PNG, JPEG or WebP file up to 5 MiB.' });
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
     const apiKey = process.env.CLOUDINARY_API_KEY;
     const apiSecret = process.env.CLOUDINARY_API_SECRET;
-    const preset = upload_preset || process.env.CLOUDINARY_UPLOAD_PRESET;
-    const folder = process.env.CLOUDINARY_FOLDER || "LSR";
-
+    const preset = process.env.CLOUDINARY_UPLOAD_PRESET;
+    const folder = process.env.CLOUDINARY_FOLDER || 'LSR';
+    if (!cloudName || !(preset || (apiKey && apiSecret))) {
+        return res.status(503).json({ message: 'Image uploads are not configured. Paste a hosted HTTPS image URL instead.' });
+    }
+    const body = new URLSearchParams({ file: image, folder });
+    if (preset) {
+        body.set('upload_preset', preset);
+    } else {
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = crypto.createHash('sha1').update(`folder=${folder}&timestamp=${timestamp}${apiSecret}`).digest('hex');
+        body.set('api_key', apiKey);
+        body.set('timestamp', timestamp);
+        body.set('signature', signature);
+    }
     try {
-        const formData = new URLSearchParams();
-        formData.append('file', image);
-        formData.append('folder', folder);
-
-        if (preset) {
-            formData.append('upload_preset', preset);
-        } else if (apiKey && apiSecret) {
-            const timestamp = Math.floor(Date.now() / 1000);
-            // Cloudinary signature requires parameters in alphabetical order: folder, timestamp
-            const strToSign = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
-            const signature = crypto.createHash('sha1').update(strToSign).digest('hex');
-
-            formData.append('api_key', apiKey);
-            formData.append('timestamp', timestamp.toString());
-            formData.append('signature', signature);
-        } else {
-            console.warn("[CLOUDINARY] Missing CLOUDINARY_API_KEY & CLOUDINARY_API_SECRET. Please add Cloudinary credentials in Render environment variables!");
-            formData.append('upload_preset', 'ml_default');
-        }
-
-        const cloudRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-            method: 'POST',
-            body: formData
+        const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+            method: 'POST', body, signal: AbortSignal.timeout(20000), size: 128 * 1024, redirect: 'error'
         });
-
-        const cloudData = await cloudRes.json();
-
-        if (cloudRes.ok && cloudData.secure_url) {
-            console.log(`[CLOUDINARY] Image successfully uploaded to Cloudinary: ${cloudData.secure_url}`);
-            return res.json({
-                success: true,
-                url: cloudData.secure_url,
-                public_id: cloudData.public_id
-            });
-        } else {
-            console.error("[CLOUDINARY] Upload Error Response:", cloudData);
-            return res.status(cloudRes.status || 500).json({
-                message: cloudData.error ? cloudData.error.message : "Cloudinary upload failed. Check your Cloudinary API keys on Render.",
-                details: cloudData
-            });
-        }
-    } catch (err) {
-        console.error("[CLOUDINARY] Server Error during Cloudinary upload:", err);
-        res.status(500).json({ message: "Server error uploading image to Cloudinary." });
+        const data = await response.json();
+        if (!response.ok || !validImageUrl(data.secure_url)) throw new Error('Upload rejected');
+        res.json({ success: true, url: data.secure_url, public_id: data.public_id });
+    } catch {
+        res.status(502).json({ message: 'Image upload failed. Retry or paste a hosted image URL.' });
     }
 });
 
-// GET all catalog items (Public / Authenticated)
 router.get('/', async (req, res) => {
-    try {
-        const [rows] = await db.query('SELECT * FROM catalog_items ORDER BY id DESC');
-        res.json(rows);
-    } catch (err) {
-        console.error("[CATALOG] Error fetching items:", err);
-        res.status(500).json({ message: "Server Error fetching catalog items" });
-    }
+    const [rows] = await db.query('SELECT id, name, description, price_coins, currency, image_url, category FROM catalog_items ORDER BY id DESC');
+    res.json(rows.map(row => validImageUrl(row.image_url) ? row : { ...row, image_url: '/dragon_logo.png' }));
 });
 
-// POST add new catalog item (Admin only)
-router.post('/', isAuthenticated, isAdmin, async (req, res) => {
-    const { name, description, price_coins, currency, image_url, category } = req.body;
+function parseItem(body) {
+    const { name, description = '', price_coins, currency = 'LSR_COINS', image_url, category = 'General' } = body || {};
+    if (typeof name !== 'string' || !name.trim() || name.length > 255 ||
+        typeof description !== 'string' || description.length > 10000 ||
+        typeof category !== 'string' || category.length > 50 ||
+        !validImageUrl(image_url) || !['INR', 'LSR_COINS'].includes(currency) ||
+        !['number', 'string'].includes(typeof price_coins) || !/^\d{1,10}$/.test(String(price_coins)) ||
+        Number(price_coins) > 2147483647) return null;
+    return {
+        name: name.trim(), description: description.trim(), price_coins: Number(price_coins),
+        currency, image_url: image_url.trim(), category: category.trim() || 'General'
+    };
+}
 
-    if (!name || !image_url || price_coins === undefined) {
-        return res.status(400).json({ message: "Item name, image URL, and price are required." });
-    }
-
-    try {
-        const itemCategory = category && category.trim() !== '' ? category.trim() : 'General';
-        const itemCurrency = (currency && (currency === 'INR' || currency === 'LSR_COINS')) ? currency : 'LSR_COINS';
-        const parsedPrice = parseInt(price_coins, 10) || 0;
-
-        const query = 'INSERT INTO catalog_items (name, description, price_coins, currency, image_url, category) VALUES (?, ?, ?, ?, ?, ?)';
-        const [result] = await db.query(query, [name.trim(), description ? description.trim() : '', parsedPrice, itemCurrency, image_url.trim(), itemCategory]);
-
-        res.status(201).json({
-            success: true,
-            message: "Catalog item added successfully!",
-            item: {
-                id: result.insertId,
-                name: name.trim(),
-                description: description ? description.trim() : '',
-                price_coins: parsedPrice,
-                currency: itemCurrency,
-                image_url: image_url.trim(),
-                category: itemCategory
-            }
-        });
-    } catch (err) {
-        console.error("[CATALOG] Error adding item:", err);
-        res.status(500).json({ message: "Database Error adding item" });
-    }
+router.use(isAuthenticated, adminOnly);
+router.param('id', (req, res, next, id) => {
+    if (!/^[1-9]\d{0,9}$/.test(id)) return res.status(400).json({ message: 'Invalid item ID.' });
+    next();
 });
 
-// PUT update catalog item (Admin only)
-router.put('/:id', isAuthenticated, isAdmin, async (req, res) => {
+async function mutate(req, res) {
     const { id } = req.params;
-    const { name, description, price_coins, currency, image_url, category } = req.body;
+    const item = parseItem(req.body);
+    if (!item) return res.status(400).json({ message: 'Check the name, HTTPS image URL, description, currency, category and whole-number price.' });
+    const result = await transaction(async conn => {
+        const values = [item.name, item.description, item.price_coins, item.currency, item.image_url, item.category];
+        const [result] = id
+            ? await conn.query('UPDATE catalog_items SET name=?, description=?, price_coins=?, currency=?, image_url=?, category=? WHERE id=?', [...values, id])
+            : await conn.query(`INSERT INTO catalog_items (name, description, price_coins, currency, image_url, category)
+                VALUES (?, ?, ?, ?, ?, ?)${db.isPostgres ? ' RETURNING id' : ''}`, values);
+        if (result.affectedRows) await recordAudit(conn, req.user.id, `${id ? 'Updated' : 'Added'} catalogue item #${id || result.insertId}`);
+        return result;
+    });
+    if (!result.affectedRows) return res.status(404).json({ message: 'Catalogue item not found.' });
+    res.status(id ? 200 : 201).json({ success: true, item: { ...item, id: Number(id || result.insertId) } });
+}
 
-    if (!name || !image_url || price_coins === undefined) {
-        return res.status(400).json({ message: "Item name, image URL, and price are required." });
-    }
-
-    try {
-        const itemCategory = category && category.trim() !== '' ? category.trim() : 'General';
-        const itemCurrency = (currency && (currency === 'INR' || currency === 'LSR_COINS')) ? currency : 'LSR_COINS';
-        const parsedPrice = parseInt(price_coins, 10) || 0;
-
-        const query = 'UPDATE catalog_items SET name = ?, description = ?, price_coins = ?, currency = ?, image_url = ?, category = ? WHERE id = ?';
-        const [result] = await db.query(query, [name.trim(), description ? description.trim() : '', parsedPrice, itemCurrency, image_url.trim(), itemCategory, id]);
-
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: "Catalog item not found" });
-        }
-
-        res.json({ success: true, message: "Catalog item updated successfully!" });
-    } catch (err) {
-        console.error("[CATALOG] Error updating item:", err);
-        res.status(500).json({ message: "Database Error updating item" });
-    }
-});
-
-// DELETE catalog item (Admin only)
-router.delete('/:id', isAuthenticated, isAdmin, async (req, res) => {
-    const { id } = req.params;
-    try {
-        const [result] = await db.query('DELETE FROM catalog_items WHERE id = ?', [id]);
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: "Catalog item not found" });
-        }
-        res.json({ success: true, message: "Catalog item deleted successfully!" });
-    } catch (err) {
-        console.error("[CATALOG] Error deleting item:", err);
-        res.status(500).json({ message: "Database Error deleting item" });
-    }
+router.post('/', mutate);
+router.put('/:id', mutate);
+router.delete('/:id', async (req, res) => {
+    const deleted = await transaction(async conn => {
+        const [result] = await conn.query('DELETE FROM catalog_items WHERE id = ?', [req.params.id]);
+        if (result.affectedRows) await recordAudit(conn, req.user.id, `Deleted catalogue item #${req.params.id}`);
+        return result.affectedRows;
+    });
+    if (!deleted) return res.status(404).json({ message: 'Catalogue item not found.' });
+    res.json({ success: true });
 });
 
 module.exports = router;

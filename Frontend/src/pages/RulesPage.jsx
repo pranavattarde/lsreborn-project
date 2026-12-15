@@ -93,7 +93,7 @@ const Rules = () => {
         setDragRotation(rotationDelta);
     }, [isDragging, startX, startY, isTouchInteraction, isScrollIntent]);
 
-    const endDrag = useCallback((e) => {
+    const endDrag = useCallback(() => {
         if (!isDragging) return;
         setIsDragging(false);
 
@@ -455,7 +455,7 @@ const sheets = [
     // SHEET 1
     {
         front: <CoverPage />,
-        back: (setPage) => (
+        back: () => (
             <PageContainer pageNum="01" title="Conduct">
                 <RuleBlock
                     title="Respect & Community"

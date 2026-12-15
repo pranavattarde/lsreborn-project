@@ -1,13 +1,13 @@
 const router = require('express').Router();
+const { randomInt, randomUUID } = require('node:crypto');
 const db = require('../db');
-const fetch = require('node-fetch');
 const { isAuthenticated } = require('../middleware/auth');
-require('dotenv').config();
-
-const DISCORD_API_URL = 'https://discord.com/api/v10';
-const getBotToken = () => (process.env.ACTIVE_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || "").trim().replace(/^["']|["']$/g, '');
-const ACTIVE_GUILD_ID = process.env.ACTIVE_GUILD_ID || "1322660458888695818";
-const WHITELISTED_ROLE_ID = process.env.WHITELISTED_ROLE_ID || "1322674155107127458";
+const { initializeForms } = require('../schema');
+const { report } = require('../originality/analyze');
+const { field, age, fail, submit, role, notify, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
+const sqlQuizExpiry = sqlNow + (db.isPostgres ? " + INTERVAL '1 hour'" : ' + INTERVAL 1 HOUR');
+router.initialize = initializeForms;
+router.use(isAuthenticated);
 
 const QUIZ_POOL = [
     { q: "What is 'RDM'?", a: "Random Death Match", wrong: ["Real Drift Mode", "Rapid Deployment Method", "Roleplay Death Mode"] },
@@ -29,331 +29,117 @@ const QUIZ_POOL = [
     { q: "Can you drive off road in a supercar?", a: "No, that is NVL/Powergaming", wrong: ["Yes", "Slowly", "If escaping"] }
 ];
 
-async function addDiscordRole(userId, roleId) {
-    try {
-        const token = getBotToken();
-        if (!token) {
-            console.warn("[FORMS] Missing ACTIVE_BOT_TOKEN env var, skipped addDiscordRole");
-            return;
-        }
-        const res = await fetch(`${DISCORD_API_URL}/guilds/${ACTIVE_GUILD_ID}/members/${userId}/roles/${roleId}`, {
-            method: 'PUT',
-            headers: { 'Authorization': `Bot ${token}` }
-        });
-        if (res.status === 401) {
-            console.error(`[CRITICAL DISCORD BOT ERROR] ACTIVE_BOT_TOKEN returned 401 Unauthorized for user ${userId}. The bot token configured in Render environment is invalid or revoked! Please reset bot token in Discord Developer Portal and update ACTIVE_BOT_TOKEN in Render.`);
-        } else if (!res.ok) {
-            const errBody = await res.text();
-            console.warn(`[FORMS] addDiscordRole failed for user ${userId} with status ${res.status}: ${errBody}`);
-        } else {
-            console.log(`[FORMS] Successfully granted role ${roleId} to user ${userId}`);
-        }
-    } catch (e) {
-        console.error("Failed to add role:", e);
-    }
-}
-
-const initializeTables = async () => {
-    try {
-        console.log("Initializing Database Tables...");
-
-        // 1. Create base table if not exists
-        await db.query(`
-            CREATE TABLE IF NOT EXISTS form_settings(
-                form_name VARCHAR(50) PRIMARY KEY,
-                is_open BOOLEAN DEFAULT true,
-                type VARCHAR(50) DEFAULT 'quiz'
-            )
-        `);
-
-        // 2. Ensure 'type' column exists (idempotent check)
-        try {
-            await db.query("SELECT type FROM form_settings LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding 'type' column to form_settings...");
-                await db.query("ALTER TABLE form_settings ADD COLUMN type VARCHAR(50) DEFAULT 'quiz'");
-            }
-        }
-
-        // 3. Ensure applications table has new columns
-        await db.query(`CREATE TABLE IF NOT EXISTS applications(id INT AUTO_INCREMENT PRIMARY KEY, discordId VARCHAR(255), characterName VARCHAR(255), characterAge INT, backstory TEXT, isPremium BOOLEAN, status VARCHAR(50), notified BOOLEAN, submittedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
-
-        try {
-            await db.query("SELECT irlName FROM applications LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding missing columns to 'applications' table...");
-                await db.query(`ALTER TABLE applications 
-                    ADD COLUMN irlName VARCHAR(255),
-                    ADD COLUMN irlAge INT
-                `);
-            }
-        }
-
-        try {
-            await db.query("SELECT questions FROM applications LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding 'questions' column to 'applications' table...");
-                await db.query("ALTER TABLE applications ADD COLUMN questions TEXT");
-            }
-        }
-
-        // Ensure staff_applications has 'reason' column
-        try {
-            await db.query("SELECT reason FROM staff_applications LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding 'reason' column to 'staff_applications' table...");
-                await db.query("ALTER TABLE staff_applications ADD COLUMN reason TEXT");
-            }
-        }
-
-        // Ensure ems_applications has 'reason' column
-        try {
-            await db.query("SELECT reason FROM ems_applications LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding 'reason' column to 'ems_applications' table...");
-                await db.query("ALTER TABLE ems_applications ADD COLUMN reason TEXT");
-            }
-        }
-
-        // Ensure pd_applications has 'reason' column
-        try {
-            await db.query("SELECT reason FROM pd_applications LIMIT 1");
-        } catch (err) {
-            if (err.code === 'ER_BAD_FIELD_ERROR') {
-                console.log("Adding 'reason' column to 'pd_applications' table...");
-                await db.query("ALTER TABLE pd_applications ADD COLUMN reason TEXT");
-            }
-        }
-
-        // 4. Initialize default settings
-
-        const forms = ['whitelist', 'pd', 'ems', 'staff'];
-        for (const form of forms) {
-            await db.query("INSERT IGNORE INTO form_settings (form_name, is_open, type) VALUES (?, true, 'quiz')", [form]);
-        }
-
-    } catch (e) {
-        console.error("Table Init Error:", e);
-    }
+const departments = {
+    pd: ['backstory', 'whyJoinPD', 'matchOfForce', 'ruleBreakers', 'unprofessional'],
+    ems: ['emsIntro', 'emsRole', 'emsResp', 'emsScene', 'emsPriority', 'emsCPR'],
+    staff: ['experience', 'responsibilities', 'whyStaff', 'definitions', 'scenarios', 'accusation', 'abuse']
 };
 
-// Initialize on load
-initializeTables();
+router.get('/all-status', async (req, res) => {
+    const [rows] = await db.query('SELECT form_name, is_open, type FROM form_settings');
+    res.json(Object.fromEntries(rows.map(({form_name, ...status}) => [form_name,status])));
+});
 
-// --- DISCORD UTILS ---
-async function sendDiscordMessage(channelId, content, embed = null) {
-    const token = getBotToken();
-    if (!channelId || !token) return;
-    try {
-        const body = { content };
-        if (embed) body.embeds = [embed];
+router.get('/status/:type', async (req, res) => {
+    const { type } = req.params;
+    if (type !== 'whitelist' && !Object.hasOwn(departments, type)) fail(400, 'Invalid application type.');
+    const source = type === 'whitelist' ? 'applications WHERE discordId' : type + '_applications WHERE discord_id';
+    const [[app]] = await db.query('SELECT status FROM ' + source + ' = ? ORDER BY id DESC LIMIT 1', [req.user.id]);
+    res.json({ status: app?.status || null });
+});
 
-        await fetch(`${DISCORD_API_URL}/channels/${channelId}/messages`, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bot ${token}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(body)
-        });
-    } catch (e) {
-        console.error("Discord Msg Error:", e);
+function shuffle(values) {
+    const result = [...values];
+    for (let i = result.length - 1; i > 0; i--) {
+        const j = randomInt(i + 1);
+        [result[i],result[j]] = [result[j],result[i]];
     }
+    return result;
 }
 
-// --- API ENDPOINTS ---
-
-router.get('/all-status', isAuthenticated, async (req, res) => {
-    try {
-        const [rows] = await db.query("SELECT form_name, is_open, type FROM form_settings");
-        const statusMap = {};
-        rows.forEach(row => {
-            statusMap[row.form_name] = { is_open: row.is_open, type: row.type };
-        });
-        res.json(statusMap);
-    } catch (e) {
-        console.error("All Status fetch error:", e);
-        res.status(500).json({ error: "DB Error" });
-    }
-});
-
-router.get('/status/:type', isAuthenticated, async (req, res) => {
-    const { type } = req.params;
-    const userId = req.user.id;
-    let table = '';
-
-    if (type === 'pd') table = 'pd_applications';
-    else if (type === 'ems') table = 'ems_applications';
-    else if (type === 'staff') table = 'staff_applications';
-    else if (type === 'whitelist') table = 'applications';
-    else return res.status(400).json({ message: "Invalid type" });
-
-    try {
-        // For whitelist, we check 'applications' table where discordId is the column
-        const colName = type === 'whitelist' ? 'discordId' : 'discord_id';
-        const [rows] = await db.query(`SELECT status FROM ${table} WHERE ${colName} = ? ORDER BY id DESC LIMIT 1`, [userId]);
-
-        if (rows.length > 0) {
-            res.json({ status: rows[0].status });
-        } else {
-            res.json({ status: null });
-        }
-    } catch (e) {
-        console.error("Status fetch error:", e);
-        res.status(500).json({ message: "Server Error" });
-    }
-});
-
-router.get('/quiz', isAuthenticated, async (req, res) => {
-    // Check form status on every request
-    try {
-        const [settings] = await db.query("SELECT is_open, type FROM form_settings WHERE form_name = 'whitelist'");
-        const isAdmin = req.user.isAdmin;
-
-        // Handle case where settings might be empty initially
-        const isOpen = settings.length > 0 ? settings[0].is_open : 1;
-        const type = settings.length > 0 ? settings[0].type : 'quiz';
-
-        if (!isOpen && !isAdmin) return res.status(403).json({ message: "Whitelist applications are currently disabled.", status: 'disabled' });
-        if (type !== 'quiz' && !isAdmin) return res.status(403).json({ message: "Whitelist is currently open via the written application.", status: 'form_active' });
-
-        const shuffled = QUIZ_POOL.sort(() => 0.5 - Math.random());
-        res.json(shuffled.slice(0, 15).map(q => ({ question: q.q, options: [q.a, ...q.wrong].sort(() => 0.5 - Math.random()) })));
-    } catch (e) {
-        console.error("Quiz fetch error:", e);
-        res.status(500).json({ message: "Server Error fetching quiz" });
-    }
-});
-
-router.post('/submit/whitelist', isAuthenticated, async (req, res) => {
-    const { answers } = req.body;
-
-    let settings;
-    try { [settings] = await db.query("SELECT is_open FROM form_settings WHERE form_name = 'whitelist'"); }
-    catch (err) { await initializeTables();[settings] = await db.query("SELECT is_open FROM form_settings WHERE form_name = 'whitelist'"); }
-
-    const isAdmin = req.user.isAdmin || req.user.isStaff;
-    if (settings && settings[0] && !settings[0].is_open && !isAdmin) {
-        return res.status(403).json({ message: "Whitelist applications are currently closed." });
-    }
-
-    const inGuild = req.user.inGuild || isAdmin;
-    if (!inGuild) return res.status(403).json({ message: "You must be a member of our Discord server to submit the quiz." });
-
-    let score = 0;
-    answers.forEach(ans => {
-        const correctQ = QUIZ_POOL.find(q => q.q === ans.question);
-        if (correctQ && correctQ.a === ans.answer) score++;
+router.get('/quiz', async (req, res) => {
+    const attempt = await submit(req.user, 'whitelist', 'quiz', async conn => {
+        // submit() already holds this player's lock. New attempts must not
+        // acquire a gap lock in the same index range as another new player.
+        const [[active]] = await conn.query(`SELECT attempt_id, prompts FROM quiz_attempts WHERE discord_id=? AND score IS NULL AND expires_at > ${sqlNow}`, [req.user.id]);
+        if (active) return { attemptId: active.attempt_id, questions: JSON.parse(active.prompts) };
+        const questions = shuffle(QUIZ_POOL).slice(0,15).map(q => ({question:q.q,options:shuffle([q.a,...q.wrong])}));
+        const attemptId = randomUUID();
+        const serialized = JSON.stringify(questions);
+        await conn.query(`INSERT INTO quiz_attempts (discord_id,attempt_id,prompts,expires_at)
+            VALUES (?,?,?,${sqlQuizExpiry}) ${sqlUpdateUser}
+            attempt_id=?, prompts=?, expires_at=${sqlQuizExpiry}, score=NULL, granted=0`,
+            [req.user.id, attemptId, serialized, attemptId, serialized]);
+        return { attemptId, questions };
     });
+    res.json(attempt);
+});
 
-    const passed = score >= 12;
-    const total = 15;
-
-    // LOG & NOTIFY DISCORD
-    const targetChannelId = process.env.TARGET_CHANNEL_ID || process.env.LOG_CHANNEL_ID || "1411033400541708339";
-    const embed = {
-        title: passed ? "🎉 Whitelist Quiz Passed - User Auto-Whitelisted" : "❌ Whitelist Quiz Failed",
-        description: passed 
-            ? `Congratulations <@${req.user.id}>! You scored **${score}/${total}** on the Whitelist Quiz and have been automatically granted Citizenship in **LSReborn**!`
-            : `User <@${req.user.id}> attempted the Whitelist Quiz and scored **${score}/${total}**. A 24-hour cooldown has been applied.`,
-        color: passed ? 0x00FF00 : 0xFF0000,
-        fields: [
-            { name: "Applicant", value: `<@${req.user.id}> (${req.user.username})`, inline: true },
-            { name: "Score", value: `${score}/${total}`, inline: true },
-            { name: "Result", value: passed ? "Approved / Auto-Whitelisted" : "Failed (Cooldown)", inline: true }
-        ],
-        timestamp: new Date().toISOString()
-    };
-    await sendDiscordMessage(targetChannelId, null, embed);
-
-    if (passed) {
-        await addDiscordRole(req.user.id, WHITELISTED_ROLE_ID);
-        await db.query("INSERT INTO applications (discordId, characterName, characterAge, backstory, status, notified) VALUES (?, 'Quiz User', 0, 'Passed Whitelist Quiz', 'approved', 1)", [req.user.id]);
-        return res.json({ passed: true, score, total, message: "Congratulations! You have been automatically whitelisted." });
-    } else {
-        if (!isAdmin) {
-            const expiryTime = new Date(Date.now() + 24 * 60 * 60 * 1000);
-            await db.query("INSERT INTO discord_users (discord_id, cooldown_expiry) VALUES (?, ?) ON DUPLICATE KEY UPDATE cooldown_expiry = ?", [req.user.id, expiryTime, expiryTime]);
+router.post('/submit/whitelist', async (req, res) => {
+    const { attemptId, answers } = req.body;
+    if (typeof attemptId !== 'string' || !Array.isArray(answers) || answers.length !== 15) fail(400, 'Answer all 15 questions.');
+    const id = req.user.id;
+    const result = await submit(req.user, 'whitelist', 'quiz', async conn => {
+        const [[attempt]] = await conn.query(`SELECT prompts FROM quiz_attempts WHERE discord_id=? AND attempt_id=?
+            AND score IS NULL AND expires_at > ${sqlNow} FOR UPDATE`, [id,attemptId]);
+        if (!attempt) fail(409, 'This quiz expired or was already submitted. Reopen the application center.');
+        const entries = new Map(answers.map(a => [a?.question, a?.answer]));
+        let score = 0;
+        for (const { question, options } of JSON.parse(attempt.prompts)) {
+            const answer = entries.get(question);
+            if (!options.includes(answer)) fail(400, 'Submit exactly one valid answer per question.');
+            if (QUIZ_POOL.find(item => item.q === question)?.a === answer) score++;
         }
-        return res.json({ passed: false, score, total, message: "You did not pass. Please review the rules." });
+        await conn.query('UPDATE quiz_attempts SET score=? WHERE discord_id=?', [score,id]);
+        let applicationId;
+        if (score >= 12 && !req.user.isAdmin) {
+            const [saved] = await conn.query(`INSERT INTO applications (discordId,characterName,characterAge,backstory,status,notified)
+                VALUES (?, 'Quiz User', 0, 'Passed Whitelist Quiz', 'approved', 1)${db.isPostgres ? ' RETURNING id' : ''}`, [id]);
+            applicationId = saved.insertId;
+        } else if (!req.user.isAdmin) {
+            await conn.query(`UPDATE discord_users SET cooldown_expiry=${sqlCooldown} WHERE discord_id=?`, [id]);
+        }
+        return { passed: score >= 12, score, total: 15, applicationId };
+    });
+    const { passed, score, total, applicationId } = result;
+    if (req.user.isAdmin) return res.json({passed,score,total,message:'Practice result only. No roles or cooldowns changed.'});
+    let granted = false;
+    if (passed) {
+        granted = await role(id, whitelistRole);
+        if (!granted) await db.query('UPDATE applications SET notified=0 WHERE id=?', [applicationId]);
+        else await db.query('UPDATE quiz_attempts SET granted=1 WHERE discord_id=? AND attempt_id=?', [id,attemptId]);
     }
+    await notify(process.env.TARGET_CHANNEL_ID || process.env.LOG_CHANNEL_ID,
+        'Whitelist quiz for <@' + id + '> scored ' + score + '/15. ' + (passed ? (granted ? 'Whitelisted.' : 'Role delivery pending.') : 'Cooldown started.'));
+    res.json({ passed, score, total, granted, message: passed ?
+        (granted ? 'You passed and received the whitelist role.' : 'You passed. Discord role delivery is pending. Contact staff if it does not appear.') :
+        'Please review the rules. You may try again in 24 hours.' });
 });
 
-router.post('/submit/pd', isAuthenticated, async (req, res) => {
-    const isAdmin = req.user.isAdmin || req.user.isStaff;
-
-    // Check Status
-    try {
-        const [s] = await db.query("SELECT is_open FROM form_settings WHERE form_name = 'pd'");
-        if (s.length > 0 && !s[0].is_open && !isAdmin) return res.status(403).json({ message: "PD Applications are closed." });
-    } catch (e) { console.error(e); return res.status(500).json({ message: "DB Error" }); }
-
-    const { irlName, irlAge, icName, experience, whyJoin, scenario } = req.body;
-
-    if (!isAdmin) {
-        const [existing] = await db.query("SELECT * FROM pd_applications WHERE discord_id = ? AND status = 'pending'", [req.user.id]);
-        if (existing.length > 0) return res.status(400).json({ message: "You already have a pending PD application." });
-    }
-
-    await db.query("INSERT INTO pd_applications (discord_id, character_name, irl_name, irl_age, experience, reason, scenario_cop, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')", [req.user.id, icName, irlName, irlAge, experience, whyJoin, scenario]);
-
-    // Notify Staff
-    await sendDiscordMessage(process.env.PD_LOG_CHANNEL_ID, `👮 **New PD Application** submitted by <@${req.user.id}>`);
-
-    res.json({ success: true, message: "PD Application Submitted!" });
-});
-
-router.post('/submit/ems', isAuthenticated, async (req, res) => {
-    const isAdmin = req.user.isAdmin || req.user.isStaff;
-
-    // Check Status
-    try {
-        const [s] = await db.query("SELECT is_open FROM form_settings WHERE form_name = 'ems'");
-        if (s.length > 0 && !s[0].is_open && !isAdmin) return res.status(403).json({ message: "EMS Applications are closed." });
-    } catch (e) { console.error(e); return res.status(500).json({ message: "DB Error" }); }
-
-    const { icName, irlName, irlAge, medicalKnowledge, scenarios } = req.body;
-
-    if (!isAdmin) {
-        const [existing] = await db.query("SELECT * FROM ems_applications WHERE discord_id = ? AND status = 'pending'", [req.user.id]);
-        if (existing.length > 0) return res.status(400).json({ message: "You already have a pending EMS application." });
-    }
-
-    await db.query("INSERT INTO ems_applications (discord_id, character_name, irl_name, irl_age, medical_knowledge, scenarios, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')", [req.user.id, icName, irlName, irlAge, medicalKnowledge, scenarios]);
-
-    // Notify Staff
-    await sendDiscordMessage(process.env.EMS_LOG_CHANNEL_ID, `🚑 **New EMS Application** submitted by <@${req.user.id}>`);
-
-    res.json({ success: true, message: "EMS Application Submitted!" });
-});
-
-router.post('/submit/staff', isAuthenticated, async (req, res) => {
-    const isAdmin = req.user.isAdmin || req.user.isStaff;
-
-    // Check Status
-    try {
-        const [s] = await db.query("SELECT is_open FROM form_settings WHERE form_name = 'staff'");
-        if (s.length > 0 && !s[0].is_open && !isAdmin) return res.status(403).json({ message: "Staff Applications are closed." });
-    } catch (e) { console.error(e); return res.status(500).json({ message: "DB Error" }); }
-
-    const { age, experience, hours, responsibilities, definitions, scenarios } = req.body;
-
-    if (!isAdmin) {
-        const [existing] = await db.query("SELECT * FROM staff_applications WHERE discord_id = ? AND status = 'pending'", [req.user.id]);
-        if (existing.length > 0) return res.status(400).json({ message: "You already have a pending Staff application." });
-    }
-
-    await db.query("INSERT INTO staff_applications (discord_id, irl_age, experience, weekly_hours, responsibilities, definitions, scenarios, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')", [req.user.id, age, experience, hours, responsibilities, definitions, scenarios]);
-
-    // Notify Management
-    await sendDiscordMessage(process.env.STAFF_LOG_CHANNEL_ID, `🛡️ **New Staff Application** submitted by <@${req.user.id}>`);
-
-    res.json({ success: true, message: "Staff Application Submitted!" });
-});
-
+for (const [type, keys] of Object.entries(departments)) {
+    router.post('/submit/' + type, async (req, res) => {
+        const b = req.body;
+        const answers = Object.fromEntries(keys.map(key => [key, field(b[key],key)]));
+        const columns = { discord_id: req.user.id, irl_age: age(type === 'staff' ? b.age : b.irlAge), status: 'pending',
+            responses: JSON.stringify(answers), originality: report(answers) };
+        if (type !== 'staff') {
+            columns.irl_name = field(b.irlName, 'your name', 100);
+            columns.character_name = field(b.icName, 'a character name', 100);
+        }
+        if (type === 'pd') Object.assign(columns, {
+            experience: answers.backstory, reason: answers.whyJoinPD, scenario_cop: answers.ruleBreakers
+        });
+        if (type === 'ems') Object.assign(columns, { medical_knowledge: answers.emsRole, scenarios: answers.emsScene });
+        if (type === 'staff') Object.assign(columns, {
+            experience: answers.experience, weekly_hours: field(b.hours, 'weekly availability', 80),
+            responsibilities: answers.responsibilities, definitions: answers.definitions, scenarios: answers.scenarios
+        });
+        // Only the server-defined fields above supply SQL identifiers.
+        const names = Object.keys(columns);
+        const sql = `INSERT INTO ${type}_applications (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`;
+        await submit(req.user, type, 'form', conn => conn.query(sql, Object.values(columns)));
+        await notify(process.env[type.toUpperCase() + '_LOG_CHANNEL_ID'], 'New ' + type.toUpperCase() + ' application from <@' + req.user.id + '>.');
+        res.status(201).json({ success:true, message:'Application received.' });
+    });
+}
 module.exports = router;

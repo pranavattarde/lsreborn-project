@@ -2,296 +2,178 @@ const router = require('express').Router();
 const fetch = require('node-fetch');
 const db = require('../db');
 const { isAuthenticated } = require('../middleware/auth');
+const { adminOnly, transaction } = require('../operations');
+const { recordAudit } = require('../audit');
 
-// Admin middleware check
-const isAdmin = (req, res, next) => {
-    if (req.user && (req.user.isAdmin || req.user.id === "444043711094194200")) {
-        return next();
-    }
-    return res.status(403).json({ message: "Forbidden: Admin access required" });
-};
+router.initialize = () => db.query(`CREATE TABLE IF NOT EXISTS active_streams (
+    id ${db.isPostgres ? 'SERIAL' : 'INT AUTO_INCREMENT'} PRIMARY KEY,
+    video_id VARCHAR(100) NOT NULL UNIQUE,
+    title VARCHAR(255),
+    channel_title VARCHAR(255),
+    created_at ${db.isPostgres ? 'TIMESTAMPTZ' : 'TIMESTAMP'} DEFAULT CURRENT_TIMESTAMP
+)${db.isPostgres ? '' : ' ENGINE=InnoDB'}`);
 
-// Initialize active_streams DB table for manual staff pinning
-const initStreamsTable = async () => {
-    try {
-        await db.query(`
-            CREATE TABLE IF NOT EXISTS active_streams (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                video_id VARCHAR(100) NOT NULL UNIQUE,
-                title VARCHAR(255),
-                channel_title VARCHAR(255),
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        `);
-    } catch (e) {
-        console.error("[STREAMS DB] Init error:", e);
-    }
-};
-initStreamsTable();
-
-// Cache in memory for 15 seconds
-let streamCache = {
-    timestamp: 0,
-    data: []
-};
-
-// Strict Hashtag Checker: Stream MUST contain literal #lsr or #lsreborn hashtag
-function containsRequiredHashtag(title = '', desc = '') {
-    const text = (title + ' ' + desc).toLowerCase();
-    return text.includes('#lsr') || text.includes('#lsreborn');
+// Share one refresh per data source. Pin edits do not spend YouTube search quota.
+function cached(load, ttl) {
+    let current;
+    return {
+        get() {
+            if (!current || Date.now() >= current.expiry) {
+                const entry = { expiry: Infinity };
+                entry.promise = load().then(items => {
+                    entry.expiry = Date.now() + ttl;
+                    return { items, unavailable: false };
+                }).catch(() => {
+                    entry.expiry = Date.now() + Math.min(ttl, 60000);
+                    return { items: [], unavailable: true };
+                });
+                current = entry;
+            }
+            return current.promise;
+        },
+        clear() { current = null; }
+    };
 }
 
-// GET /api/streams - Fetch currently active live streams containing #lsr or #lsreborn hashtag
+function validId(id) {
+    return typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id);
+}
+
+function videoIdFrom(input) {
+    if (typeof input !== 'string' || input.length > 1500) return null;
+    const value = input.trim();
+    if (validId(value)) return value;
+    if (!URL.canParse(value)) return null;
+    const url = new URL(value);
+    if (!['https:', 'http:'].includes(url.protocol)) return null;
+    const [, type, pathId] = url.pathname.split('/');
+    if (url.hostname === 'youtu.be') return validId(type) ? type : null;
+    if (!['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(url.hostname)) return null;
+    const id = type === 'watch' ? url.searchParams.get('v') : ['embed', 'live', 'shorts', 'v'].includes(type) ? pathId : null;
+    return validId(id) ? id : null;
+}
+
+function tagged(title, description) {
+    return /(?:^|[^\p{L}\p{N}_])#lsr(?:eborn)?(?![\p{L}\p{N}_])/iu.test(`${title} ${description}`);
+}
+
+function video(id, title, channel, isLive) {
+    return {
+        id, title: String(title || 'Pinned video').slice(0, 255),
+        channelTitle: String(channel || 'Community creator').slice(0, 255),
+        pinned: !isLive, isLive,
+        thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+        videoUrl: `https://www.youtube.com/watch?v=${id}`,
+        embedUrl: `https://www.youtube.com/embed/${id}?autoplay=1`
+    };
+}
+
+async function upstream(url, html = false) {
+    const response = await fetch(url, {
+        size: html ? 2500000 : 300000, signal: AbortSignal.timeout(5500), redirect: 'error'
+    });
+    if (!response.ok) throw new Error('YouTube unavailable');
+    return html ? response.text() : response.json();
+}
+
+async function apiDiscovery() {
+    const query = new URLSearchParams({
+        part: 'snippet', eventType: 'live', type: 'video', q: '#lsr|#lsreborn',
+        maxResults: '30', key: process.env.YOUTUBE_API_KEY
+    });
+    const data = await upstream('https://www.googleapis.com/youtube/v3/search?' + query);
+    return data.items.filter(item => validId(item.id?.videoId) && tagged(item.snippet?.title, item.snippet?.description))
+        .map(item => video(item.id.videoId, item.snippet.title, item.snippet.channelTitle, true));
+}
+
+// Retain public search when no API key is configured. Only use a video's visible
+// title or description for hashtag matching, never unrelated page metadata.
+async function searchPage(query) {
+    const html = await upstream('https://www.youtube.com/results?search_query=' + encodeURIComponent(query) + '&sp=CAMSAkAB', true);
+    const json = html.match(/ytInitialData\s*=\s*(\{.+?\});<\/script>/)?.[1];
+    if (!json) throw new Error('Search data unavailable');
+    const stack = [JSON.parse(json)];
+    const results = [];
+    let examined = 0;
+    while (stack.length && examined++ < 60000) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        const v = node.videoRenderer;
+        if (v && validId(v.videoId)) {
+            const title = v.title?.runs?.map(run => run.text).join('') || '';
+            const desc = v.descriptionSnippet?.runs?.map(run => run.text).join('') || '';
+            const live = v.badges?.some(b => b.metadataBadgeRenderer?.style === 'BADGE_STYLE_TYPE_LIVE_NOW')
+                || v.thumbnailOverlays?.some(o => o.thumbnailOverlayTimeStatusRenderer?.style === 'LIVE');
+            if (live && tagged(title, desc)) {
+                const owner = v.ownerText?.runs?.[0]?.text || v.shortBylineText?.runs?.[0]?.text;
+                results.push(video(v.videoId, title, owner, true));
+            }
+        } else {
+            for (const child of Object.values(node)) if (child && typeof child === 'object') stack.push(child);
+        }
+    }
+    return results;
+}
+
+async function publicDiscovery() {
+    const searches = await Promise.allSettled(['#lsr', '#lsreborn'].map(searchPage));
+    const successful = searches.filter(result => result.status === 'fulfilled');
+    if (!successful.length) throw new Error('YouTube search unavailable');
+    return successful.flatMap(result => result.value);
+}
+
+const discovery = process.env.YOUTUBE_API_KEY
+    ? cached(apiDiscovery, 30 * 60000)
+    : cached(publicDiscovery, 120000);
+const pins = cached(async () => {
+    const [rows] = await db.query('SELECT video_id, title, channel_title FROM active_streams ORDER BY id DESC');
+    return rows.filter(row => validId(row.video_id)).map(row => video(row.video_id, row.title, row.channel_title, false));
+}, 15000);
+
 router.get('/', async (req, res) => {
-    const now = Date.now();
-
-    // Cache check (15 seconds)
-    if (streamCache.data && (now - streamCache.timestamp) < 15000) {
-        return res.json({
-            success: true,
-            cached: true,
-            count: streamCache.data.length,
-            streams: streamCache.data
-        });
-    }
-
-    try {
-        const apiKey = process.env.YOUTUBE_API_KEY;
-        let streams = [];
-        const seenIds = new Set();
-
-        // 1. Fetch manually pinned streams from DB first (Admin approved)
-        try {
-            const [dbRows] = await db.query('SELECT * FROM active_streams ORDER BY id DESC');
-            for (const row of dbRows) {
-                const info = await fetchYouTubeVideoDetails(row.video_id);
-                if (info) {
-                    seenIds.add(row.video_id);
-                    streams.push(info);
-                }
-            }
-        } catch (dbErr) {
-            console.error("[STREAMS DB] Error fetching pinned streams:", dbErr);
-        }
-
-        // 2. Official YouTube Data API v3 (if YOUTUBE_API_KEY present)
-        if (apiKey) {
-            const apiStreams = await fetchYouTubeApiLive(apiKey, seenIds);
-            streams = streams.concat(apiStreams);
-        }
-
-        // 3. Robust YouTube Search Scraper with Strict Hashtag Verification
-        const scrapedStreams = await scrapeYouTubeLiveRecursive(seenIds);
-        streams = streams.concat(scrapedStreams);
-
-        // Update cache
-        streamCache = {
-            timestamp: now,
-            data: streams
-        };
-
-        return res.json({
-            success: true,
-            cached: false,
-            count: streams.length,
-            streams: streams
-        });
-
-    } catch (err) {
-        console.error("[STREAMS] Global fetch error:", err);
-        return res.json({
-            success: true,
-            count: 0,
-            streams: []
-        });
-    }
+    const [manual, live] = await Promise.all([pins.get(), discovery.get()]);
+    const streams = new Map(manual.items.map(item => [item.id, item]));
+    for (const item of live.items) streams.set(item.id, { ...item, pinned: Boolean(streams.get(item.id)?.pinned) });
+    res.json({
+        success: true, count: streams.size, streams: [...streams.values()],
+        discoveryUnavailable: live.unavailable, pinsUnavailable: manual.unavailable
+    });
 });
 
-// Admin endpoint: POST /api/streams/pin
-router.post('/pin', isAuthenticated, isAdmin, async (req, res) => {
-    const { video_url } = req.body;
-    if (!video_url) {
-        return res.status(400).json({ message: "Video URL or Video ID is required." });
-    }
-
-    let videoId = video_url.trim();
-    if (videoId.includes('youtube.com') || videoId.includes('youtu.be')) {
-        const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-        const match = videoId.match(regExp);
-        if (match && match[2].length === 11) {
-            videoId = match[2];
-        }
-    }
-
+router.post('/pin', isAuthenticated, adminOnly, async (req, res) => {
+    const id = videoIdFrom(req.body?.video_url);
+    if (!id) return res.status(400).json({ message: 'Enter a YouTube video link or ID.' });
+    let info;
     try {
-        const details = await fetchYouTubeVideoDetails(videoId);
-        await db.query('INSERT INTO active_streams (video_id, title, channel_title) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE title=VALUES(title), channel_title=VALUES(channel_title)', [
-            videoId,
-            details ? details.title : "Live Stream",
-            details ? details.channelTitle : "Streamer"
-        ]);
-
-        streamCache.timestamp = 0;
-        return res.json({
-            success: true,
-            message: "Live stream pinned successfully!",
-            stream: details
-        });
-    } catch (e) {
-        console.error("[STREAMS DB] Pin Error:", e);
-        res.status(500).json({ message: "Failed to pin stream to database." });
+        const url = new URLSearchParams({ url: 'https://www.youtube.com/watch?v=' + id, format: 'json' });
+        const details = await upstream('https://www.youtube.com/oembed?' + url);
+        if (!details.title) throw new Error('Missing video title');
+        info = video(id, details.title, details.author_name, false);
+    } catch {
+        return res.status(502).json({ message: 'Could not verify this video. Check that it is public and try again.' });
     }
+    await transaction(async conn => {
+        const update = db.isPostgres ? 'ON CONFLICT (video_id) DO UPDATE SET' : 'ON DUPLICATE KEY UPDATE';
+        await conn.query(`INSERT INTO active_streams (video_id, title, channel_title) VALUES (?, ?, ?)
+            ${update} title=?, channel_title=?`,
+            [id, info.title, info.channelTitle, info.title, info.channelTitle]);
+        await recordAudit(conn, req.user.id, 'Pinned YouTube video ' + id);
+    });
+    pins.clear();
+    res.json({ success: true, stream: info });
 });
 
-// Admin endpoint: DELETE /api/streams/pin/:videoId
-router.delete('/pin/:videoId', isAuthenticated, isAdmin, async (req, res) => {
-    const { videoId } = req.params;
-    try {
-        await db.query('DELETE FROM active_streams WHERE video_id = ?', [videoId]);
-        streamCache.timestamp = 0;
-        res.json({ success: true, message: "Stream unpinned successfully." });
-    } catch (e) {
-        res.status(500).json({ message: "Failed to unpin stream." });
-    }
+router.delete('/pin/:videoId', isAuthenticated, adminOnly, async (req, res) => {
+    const id = req.params.videoId;
+    if (!validId(id)) return res.status(400).json({ message: 'Invalid video ID.' });
+    const removed = await transaction(async conn => {
+        const [result] = await conn.query('DELETE FROM active_streams WHERE video_id = ?', [id]);
+        if (result.affectedRows) await recordAudit(conn, req.user.id, 'Unpinned YouTube video ' + id);
+        return result.affectedRows;
+    });
+    pins.clear();
+    if (!removed) return res.status(404).json({ message: 'That video is no longer pinned.' });
+    res.json({ success: true });
 });
-
-// Helper: Fetch oEmbed details for a single video ID
-async function fetchYouTubeVideoDetails(videoId) {
-    try {
-        const oembedUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`;
-        const res = await fetch(oembedUrl);
-        if (res.ok) {
-            const data = await res.json();
-            return {
-                id: videoId,
-                title: data.title || "Live Stream",
-                channelTitle: data.author_name || "Streamer",
-                avatar: "",
-                thumbnail: data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-                isLive: true,
-                videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-                embedUrl: `https://www.youtube.com/embed/${videoId}?autoplay=1`
-            };
-        }
-    } catch (e) {
-        console.warn("[STREAMS] oEmbed error for", videoId, e.message);
-    }
-    return null;
-}
-
-// Official YouTube Data API v3 Search with Strict Hashtag Check
-async function fetchYouTubeApiLive(apiKey, seenIds) {
-    const results = [];
-    const queries = ['#lsr', '#lsreborn'];
-
-    for (const q of queries) {
-        try {
-            const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&eventType=live&type=video&q=${encodeURIComponent(q)}&maxResults=10&key=${apiKey}`;
-            const res = await fetch(searchUrl);
-            if (!res.ok) continue;
-
-            const data = await res.json();
-            if (data.items && Array.isArray(data.items)) {
-                for (const item of data.items) {
-                    const videoId = item.id.videoId;
-                    if (!videoId || seenIds.has(videoId)) continue;
-
-                    const title = item.snippet.title || "";
-                    const desc = item.snippet.description || "";
-
-                    // Strict hashtag verification check
-                    if (!containsRequiredHashtag(title, desc)) continue;
-
-                    seenIds.add(videoId);
-                    results.push({
-                        id: videoId,
-                        title: title,
-                        channelTitle: item.snippet.channelTitle || "",
-                        channelId: item.snippet.channelId,
-                        thumbnail: item.snippet.thumbnails?.high?.url || item.snippet.thumbnails?.medium?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-                        isLive: true,
-                        videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-                        embedUrl: `https://www.youtube.com/embed/${videoId}?autoplay=1`
-                    });
-                }
-            }
-        } catch (e) {
-            console.error("[STREAMS] API Error:", e.message);
-        }
-    }
-    return results;
-}
-
-// Robust YouTube Search Scraper with Strict Hashtag Verification
-async function scrapeYouTubeLiveRecursive(seenIds) {
-    const results = [];
-    const queries = ['%23lsr', '%23lsreborn'];
-
-    for (const query of queries) {
-        try {
-            const searchUrl = `https://www.youtube.com/results?search_query=${query}&sp=CAMSAkAB`;
-            const scrapeRes = await fetch(searchUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-                }
-            });
-
-            if (!scrapeRes.ok) continue;
-
-            const html = await scrapeRes.text();
-            const matches = html.match(/ytInitialData\s*=\s*({.+?});/);
-            if (!matches || !matches[1]) continue;
-
-            const data = JSON.parse(matches[1]);
-            
-            // Recursive object tree search with strict hashtag verification
-            function searchObj(obj) {
-                if (!obj || typeof obj !== 'object') return;
-                if (obj.videoId && !seenIds.has(obj.videoId)) {
-                    const jsonStr = JSON.stringify(obj);
-                    const isLive = jsonStr.includes('BADGE_STYLE_TYPE_LIVE_NOW') || 
-                                   jsonStr.includes('"label":"LIVE"') ||
-                                   jsonStr.includes('watching');
-                    if (isLive) {
-                        const title = obj.title?.runs?.[0]?.text || obj.headline?.runs?.[0]?.text || "";
-                        const owner = obj.ownerText?.runs?.[0]?.text || obj.shortBylineText?.runs?.[0]?.text || "Streamer";
-                        const desc = (obj.descriptionSnippet?.runs || []).map(r => r.text).join(' ');
-
-                        // Strict hashtag verification check
-                        if (containsRequiredHashtag(title, desc) || containsRequiredHashtag(jsonStr)) {
-                            seenIds.add(obj.videoId);
-                            const thumbnails = obj.thumbnail?.thumbnails || [];
-                            const thumbnail = thumbnails[thumbnails.length - 1]?.url || `https://i.ytimg.com/vi/${obj.videoId}/hqdefault.jpg`;
-                            const avatar = obj.channelThumbnailSupportedRenderers?.channelThumbnailWithRippleRenderer?.thumbnail?.thumbnails?.[0]?.url || "";
-
-                            results.push({
-                                id: obj.videoId,
-                                title: title || "Live Stream",
-                                channelTitle: owner,
-                                avatar: avatar,
-                                thumbnail: thumbnail,
-                                isLive: true,
-                                videoUrl: `https://www.youtube.com/watch?v=${obj.videoId}`,
-                                embedUrl: `https://www.youtube.com/embed/${obj.videoId}?autoplay=1`
-                            });
-                        }
-                    }
-                }
-                for (const key of Object.keys(obj)) {
-                    searchObj(obj[key]);
-                }
-            }
-
-            searchObj(data);
-
-        } catch (e) {
-            console.error("[STREAMS] Recursive scraper error for query", query, e.message);
-        }
-    }
-
-    return results;
-}
 
 module.exports = router;

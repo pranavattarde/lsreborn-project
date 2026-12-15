@@ -1,208 +1,82 @@
 const router = require('express').Router();
-const jwt = require('jsonwebtoken');
-const fetch = require('node-fetch');
-require('dotenv').config();
-const db = require('../db');
+const { getAllowedOrigins, parseOrigin } = require('../origins');
+const { identify } = require('../auth/discord');
+const { sessions, randomKey, isKey } = require('../auth/sessions');
+const { identifySession, bearer } = require('../middleware/auth');
 
-const DISCORD_API_URL = 'https://discord.com/api/v10';
+router.use((req, res, next) => {
+    res.set({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' });
+    next();
+});
 
-// --- SECURE CONFIGURATION: READ FROM ENV ---
-const ACTIVE_BOT_TOKEN = process.env.ACTIVE_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN; 
-const ACTIVE_GUILD_ID = process.env.ACTIVE_GUILD_ID || process.env.GUILD_ID || "1322660458888695818";
-const MASTER_ADMIN_ID = process.env.MASTER_ADMIN_ID || "444043711094194200"; 
-
-async function getGuildMember(userId) {
-    try {
-        if (!ACTIVE_BOT_TOKEN) {
-            console.error("[AUTH] Missing ACTIVE_BOT_TOKEN / DISCORD_BOT_TOKEN in environment variables.");
-            return null;
-        }
-
-        const response = await fetch(`${DISCORD_API_URL}/guilds/${ACTIVE_GUILD_ID}/members/${userId}`, {
-            headers: { 'Authorization': `Bot ${ACTIVE_BOT_TOKEN}` }
-        });
-        
-        if (response.ok) {
-            return await response.json();
-        } else {
-            console.warn(`[AUTH] Guild member check failed for user ${userId}: status ${response.status} ${response.statusText}`);
-            return null;
-        }
-    } catch (e) {
-        console.error("[AUTH] Connection error during guild check:", e);
+function config() {
+    const backend = parseOrigin(process.env.BACKEND_URL ||
+        (process.env.NODE_ENV === 'production' ? '' : `http://localhost:${process.env.PORT || 3001}`));
+    const origins = getAllowedOrigins();
+    if (!backend || !origins.length || !process.env.DISCORD_CLIENT_ID?.trim() || !process.env.DISCORD_CLIENT_SECRET?.trim()) {
         return null;
     }
+    return {
+        origins, redirectUri: backend + '/api/auth/discord/callback',
+        cookie: { path: '/api/auth/discord/callback', httpOnly: true, sameSite: 'lax', secure: backend.startsWith('https:') },
+    };
 }
 
 router.get('/discord', (req, res) => {
+    const settings = config();
+    if (!settings) return res.status(503).send('Discord sign-in is not configured.');
+    const { challenge, origin } = req.query;
+    if (!isKey(challenge) || !settings.origins.includes(origin)) {
+        return res.status(400).send('Please start sign-in from the LSReborn website.');
+    }
+    // Independent cookies prevent two tabs starting sign-in from overwriting each other.
+    const state = randomKey();
+    res.cookie('lsr_oauth_' + state, { challenge, origin }, { ...settings.cookie, maxAge: 600_000 });
     const params = new URLSearchParams({
-        client_id: process.env.DISCORD_CLIENT_ID,
-        redirect_uri: `${process.env.BACKEND_URL}/api/auth/discord/callback`,
-        response_type: 'code',
-        scope: 'identify guilds guilds.members.read' 
+        client_id: process.env.DISCORD_CLIENT_ID.trim(),
+        redirect_uri: settings.redirectUri,
+        response_type: 'code', scope: 'identify guilds.members.read', state,
     });
-    res.redirect(`${DISCORD_API_URL}/oauth2/authorize?${params}`);
+    res.redirect('https://discord.com/oauth2/authorize?' + params);
 });
 
 router.get('/discord/callback', async (req, res) => {
-    const code = req.query.code;
-    if (!code) return res.redirect(`${process.env.FRONTEND_URL}?login=failed`);
-
+    const settings = config();
+    if (!settings) return res.status(503).send('Discord sign-in is not configured.');
+    const { code, state } = req.query;
+    const cookieName = isKey(state) ? 'lsr_oauth_' + state : null;
+    const flow = cookieName && req.cookies?.[cookieName];
+    if (cookieName) res.clearCookie(cookieName, settings.cookie);
+    if (!isKey(flow?.challenge) || !settings.origins.includes(flow.origin)) {
+        return res.redirect(settings.origins[0] + '/?login=expired');
+    }
+    if (typeof code !== 'string' || !code) return res.redirect(flow.origin + '/?login=cancelled');
     try {
-        const tokenRes = await fetch(`${DISCORD_API_URL}/oauth2/token`, {
-            method: 'POST',
-            body: new URLSearchParams({
-                client_id: process.env.DISCORD_CLIENT_ID,
-                client_secret: process.env.DISCORD_CLIENT_SECRET,
-                code,
-                grant_type: 'authorization_code',
-                redirect_uri: `${process.env.BACKEND_URL}/api/auth/discord/callback`,
-            }),
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        });
-        const tokenData = await tokenRes.json();
-        
-        if (!tokenData.access_token) {
-            console.error("[AUTH] Failed to get access token:", tokenData);
-            return res.redirect(`${process.env.FRONTEND_URL}?login=failed`);
-        }
-
-        // 1. Fetch User Profile
-        const userRes = await fetch(`${DISCORD_API_URL}/users/@me`, {
-            headers: { Authorization: `Bearer ${tokenData.access_token}` },
-        });
-        const userProfile = await userRes.json();
-
-        // 2. Direct User Member & Roles Check via User OAuth Token (Primary Fail-safe)
-        let rolesFromOAuth = [];
-        let inGuildOAuthMember = false;
-        try {
-            const userMemberRes = await fetch(`${DISCORD_API_URL}/users/@me/guilds/${ACTIVE_GUILD_ID}/member`, {
-                headers: { Authorization: `Bearer ${tokenData.access_token}` },
-            });
-            if (userMemberRes.ok) {
-                const memberOAuthData = await userMemberRes.json();
-                if (memberOAuthData && Array.isArray(memberOAuthData.roles)) {
-                    rolesFromOAuth = memberOAuthData.roles;
-                    inGuildOAuthMember = true;
-                    console.log(`[AUTH] Successfully retrieved ${rolesFromOAuth.length} roles via OAuth token for ${userProfile.username}`);
-                }
-            } else {
-                console.warn(`[AUTH] OAuth member fetch returned status ${userMemberRes.status}`);
-            }
-        } catch (mErr) {
-            console.warn("[AUTH] Error fetching member via OAuth token:", mErr);
-        }
-
-        // 3. User Guild List Check via OAuth Token (Secondary Fail-safe for inGuild)
-        let inGuildUserOAuth = false;
-        if (!inGuildOAuthMember) {
-            try {
-                const userGuildsRes = await fetch(`${DISCORD_API_URL}/users/@me/guilds`, {
-                    headers: { Authorization: `Bearer ${tokenData.access_token}` },
-                });
-                if (userGuildsRes.ok) {
-                    const guilds = await userGuildsRes.json();
-                    inGuildUserOAuth = Array.isArray(guilds) && guilds.some(g => g.id === ACTIVE_GUILD_ID);
-                }
-            } catch (gErr) {
-                console.warn("[AUTH] Error checking user guilds via OAuth token:", gErr);
-            }
-        }
-
-        // 4. Bot Token Member Check (Tertiary Fallback)
-        const memberData = await getGuildMember(userProfile.id);
-        const inGuildBot = !!memberData;
-        const rolesFromBot = memberData ? memberData.roles : [];
-
-        // Combine roles from OAuth and Bot
-        const rolesSet = new Set([...rolesFromOAuth, ...rolesFromBot]);
-        const roles = Array.from(rolesSet);
-
-        const inGuild = inGuildOAuthMember || inGuildUserOAuth || inGuildBot || userProfile.id === MASTER_ADMIN_ID;
-
-        let cooldownExpiry = null;
-        if (inGuild) {
-            try {
-                const [rows] = await db.query('SELECT cooldown_expiry FROM discord_users WHERE discord_id = ?', [userProfile.id]);
-                if (rows.length > 0) cooldownExpiry = rows[0].cooldown_expiry;
-            } catch(dbErr) { console.error("DB Error:", dbErr); }
-        }
-
-        const WHITELISTED_ROLE_ID = process.env.WHITELISTED_ROLE_ID || "1322674155107127458";
-        const STAFF_ROLE_ID = process.env.STAFF_ROLE_ID || "1330603132094386238";
-        const LSR_ADMIN_ROLE_ID = process.env.LSR_ADMIN_ROLE_ID || "1323071939476066344";
-        const PD_HIGH_COMMAND_ROLE_ID = process.env.PD_HIGH_COMMAND_ROLE_ID || "1333342119569522729";
-        const EMS_HIGH_COMMAND_ROLE_ID = process.env.EMS_HIGH_COMMAND_ROLE_ID || "1415224352986759231";
-
-        let isWhitelisted = roles.includes(WHITELISTED_ROLE_ID);
-        let isStaff = roles.includes(STAFF_ROLE_ID);
-        let isAdmin = roles.includes(LSR_ADMIN_ROLE_ID);
-        let isPDLead = roles.includes(PD_HIGH_COMMAND_ROLE_ID);
-        let isEMSLead = roles.includes(EMS_HIGH_COMMAND_ROLE_ID);
-
-        if (userProfile.id === MASTER_ADMIN_ID) {
-            isWhitelisted = true; isStaff = true; isAdmin = true; isPDLead = true; isEMSLead = true;
-        }
-
-        const userPayload = {
-            id: userProfile.id,
-            username: userProfile.username,
-            avatar: userProfile.avatar,
-            roles,
-            inGuild,
-            cooldownExpiry,
-            isWhitelisted, isStaff, isAdmin, isPDLead, isEMSLead
-        };
-
-        const token = jwt.sign({ user: userPayload }, process.env.JWT_SECRET, { expiresIn: '8h' });
-        res.redirect(`${process.env.FRONTEND_URL}?token=${token}`);
-
+        const identity = await identify(code, settings.redirectUri);
+        const ticket = sessions.issue(identity, flow.challenge);
+        // Only a short-lived, single-use browser-bound code crosses the redirect.
+        res.redirect(flow.origin + '/#ticket=' + ticket);
     } catch (error) {
-        console.error("[AUTH] Callback Error:", error);
-        res.redirect(`${process.env.FRONTEND_URL}?login=error`);
+        console.warn('[AUTH] Discord sign-in failed', error.status || 'unavailable');
+        res.redirect(flow.origin + '/?login=unavailable');
     }
 });
 
-router.get('/me', require('../middleware/auth').isAuthenticated, async (req, res) => {
-    const memberData = await getGuildMember(req.user.id);
-    
-    const WHITELISTED_ROLE_ID = process.env.WHITELISTED_ROLE_ID || "1322674155107127458";
-    const STAFF_ROLE_ID = process.env.STAFF_ROLE_ID || "1330603132094386238";
-    const LSR_ADMIN_ROLE_ID = process.env.LSR_ADMIN_ROLE_ID || "1323071939476066344";
-    const PD_HIGH_COMMAND_ROLE_ID = process.env.PD_HIGH_COMMAND_ROLE_ID || "1333342119569522729";
-    const EMS_HIGH_COMMAND_ROLE_ID = process.env.EMS_HIGH_COMMAND_ROLE_ID || "1415224352986759231";
-
-    if (memberData && Array.isArray(memberData.roles)) {
-        req.user.roles = memberData.roles;
-        req.user.inGuild = true;
-        
-        req.user.isWhitelisted = memberData.roles.includes(WHITELISTED_ROLE_ID);
-        req.user.isStaff = memberData.roles.includes(STAFF_ROLE_ID);
-        req.user.isAdmin = memberData.roles.includes(LSR_ADMIN_ROLE_ID);
-        req.user.isPDLead = memberData.roles.includes(PD_HIGH_COMMAND_ROLE_ID);
-        req.user.isEMSLead = memberData.roles.includes(EMS_HIGH_COMMAND_ROLE_ID);
-    } else {
-        const roles = req.user.roles || [];
-        req.user.isWhitelisted = roles.includes(WHITELISTED_ROLE_ID);
-        req.user.isStaff = roles.includes(STAFF_ROLE_ID);
-        req.user.isAdmin = roles.includes(LSR_ADMIN_ROLE_ID);
-        req.user.isPDLead = roles.includes(PD_HIGH_COMMAND_ROLE_ID);
-        req.user.isEMSLead = roles.includes(EMS_HIGH_COMMAND_ROLE_ID);
+router.post('/exchange', (req, res) => {
+    try {
+        const token = sessions.exchange(req.body?.ticket, req.body?.verifier);
+        if (!token) return res.status(401).json({ message: 'Sign-in expired. Please try again.' });
+        res.json({ token });
+    } catch {
+        res.status(503).json({ message: 'Sign-in is busy. Please try again shortly.' });
     }
-
-    if (req.user.id === MASTER_ADMIN_ID) {
-        req.user.isWhitelisted = true;
-        req.user.isStaff = true;
-        req.user.isAdmin = true;
-        req.user.isPDLead = true;
-        req.user.isEMSLead = true;
-        req.user.inGuild = true; 
-    }
-    
-    res.json(req.user);
 });
 
-router.post('/logout', (req, res) => res.status(200).json({ message: 'Logged out' }));
+router.get('/me', identifySession, (req, res) => res.json(req.user));
+
+router.post('/logout', (req, res) => {
+    sessions.revoke(bearer(req));
+    res.status(204).end();
+});
 
 module.exports = router;

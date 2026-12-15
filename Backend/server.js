@@ -1,54 +1,121 @@
+const db = require('./db');
 const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
-require('dotenv').config();
+const helmet = require('helmet');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { sessionUserId } = require('./middleware/auth');
+const { getAllowedOrigins } = require('./origins');
 
+const routers = {
+    auth: require('./routes/auth'), forms: require('./routes/forms'),
+    management: require('./routes/management'), queue: require('./routes/queue'),
+    status: require('./routes/status'), applications: require('./routes/applications'),
+    catalog: require('./routes/catalog'), streams: require('./routes/streams'),
+    analysis: require('./routes/ApplicationAnalysisController')
+};
 const app = express();
-const PORT = process.env.PORT || 3001;
-
-// --- Middleware ---
-// Trust the proxy (essential for Render)
-app.set('trust proxy', 1);
-
-// CORS Configuration to allow requests from your live frontend
-app.use(cors({
-    origin: process.env.FRONTEND_URL,
-    credentials: true
-}));
-
-// Middleware to parse JSON bodies and cookies
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
+const origins = getAllowedOrigins();
+app.set('trust proxy', process.env.RENDER === 'true' ? 1 : false);
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(cors({ origin: origins, credentials: true }));
 app.use(cookieParser());
-
-
-// --- API Routes ---
-app.use('/api/auth', require('./routes/auth'));
-app.use('/api/forms', require('./routes/forms')); // New Forms & Quiz Route
-app.use('/api/management', require('./routes/management')); // New Management Dashboard
-app.use('/api/queue', require('./routes/queue'));
-app.use('/api/status', require('./routes/status'));
-app.use('/api/applications', require('./routes/applications')); // Written Applications
-app.use('/api/catalog', require('./routes/catalog')); // Interactive Catalogue Store API
-app.use('/api/streams', require('./routes/streams')); // YouTube Live Streams API (#lsr / #lsreborn)
-
-// --- Root and DB Test Routes ---
-app.get('/', (req, res) => {
-    res.send('LSReborn Backend (JWT Edition) is running!');
-});
-
-const db = require('./db'); // Import the database connection
-app.get('/db-test', async (req, res) => {
-    try {
-        await db.query('SELECT 1');
-        res.json({ message: 'Database connection successful!' });
-    } catch (error) {
-        console.error("Database connection failed:", error);
-        res.status(500).json({ message: 'Database connection failed.', error: error.message });
+// A community joining from one shared network must not share a signed-in quota.
+// Unrecognized credentials stay in the IP bucket until OAuth has finished.
+app.use('/api', rateLimit({ windowMs: 60_000,
+    keyGenerator: req => {
+        const userId = sessionUserId(req);
+        return userId ? 'user:' + userId : 'ip:' + ipKeyGenerator(req.ip);
+    },
+    limit: req => sessionUserId(req) ? 300 : 3000,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false, message: { message: 'Too many requests. Please wait a moment.' } }));
+app.use('/api/catalog/upload', express.json({ limit: '7mb' }));
+app.use(express.json({ limit: '256kb' }));
+app.use((req, res, next) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+        if (req.body == null) req.body = {};
+        if (Array.isArray(req.body)) return res.status(400).json({ message: 'Expected a JSON object.' });
     }
+    next();
 });
 
-
-app.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
+let initialized = false;
+let stopped = false;
+let timer, pending;
+function scheduleCheck(delay) {
+    clearTimeout(timer);
+    if (!stopped) timer = setTimeout(() => { void initialize(); }, delay).unref();
+}
+function initialize() {
+    if (pending) return pending;
+    pending = (async () => {
+        try {
+            await db.query({ sql: 'SELECT 1', timeout: 4000 });
+            if (!initialized) {
+                for (const route of Object.values(routers)) await route.initialize?.();
+                console.log('LSReborn database ready.');
+            }
+            initialized = true;
+        } catch (err) {
+            initialized = false;
+            console.warn('Database unavailable, retrying automatically.', err.code || 'initialization failed');
+        } finally {
+            scheduleCheck(initialized ? 60000 : 15000);
+        }
+    })().finally(() => { pending = null; });
+    return pending;
+}
+app.get(['/', '/healthz'], (req, res) => res.json({ status: 'running', database: initialized ? 'ready' : 'unavailable' }));
+app.get(['/readyz', '/db-test'], (req, res) => {
+    res.status(initialized ? 200 : 503).json({ ready: initialized });
 });
+function unavailable(res) {
+    return res.set('Retry-After', '15').status(503).json({
+        message: 'The city database is reconnecting. Please retry in a moment.'
+    });
+}
+for (const [name, router] of Object.entries(routers)) {
+    if (['forms', 'applications', 'management', 'queue', 'catalog'].includes(name)) {
+        app.use('/api/' + name, (req, res, next) => initialized ? next() : unavailable(res));
+    }
+    app.use('/api/' + name, router);
+}
+app.use((req, res) => res.status(404).json({ message: 'Route not found.' }));
+// Express 5 forwards rejected async handlers here, including a failed staff settings lookup.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err.type === 'entity.too.large') return res.status(413).json({ message: 'Request too large.' });
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ message: 'Invalid JSON.' });
+    if (err.publicMessage) return res.status(err.status).json({ message: err.publicMessage });
+    console.error('Request failed', req.method, req.baseUrl, err.code || 'internal error');
+    if ((db.isPostgres && /^(08|57P0|28P01|3D000|42P01)/.test(err.code)) ||
+        ['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','ETIMEDOUT','PROTOCOL_CONNECTION_LOST',
+        'ER_BAD_DB_ERROR','ER_ACCESS_DENIED_ERROR','ER_NO_SUCH_TABLE','HANDSHAKE_SSL_ERROR'].includes(err.code)) {
+        initialized = false;
+        scheduleCheck(2000);
+        return unavailable(res);
+    }
+    if (err.sqlState || err.message === 'Queue limit reached.' ||
+        (db.isPostgres && ['53300','57014','40001','40P01','55P03'].includes(err.code))) return unavailable(res);
+    res.status(500).json({ message: 'Unable to complete this request.' });
+});
+
+async function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    await pending;
+    for (const router of Object.values(routers)) await router.stop?.();
+    await db.end();
+}
+if (require.main === module) {
+    const server = app.listen(Number(process.env.PORT || 3001), () => {
+        console.log('LSReborn API listening');
+        void initialize();
+    });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+        server.close(() => stop().catch(() => { process.exitCode = 1; }));
+        setTimeout(() => process.exit(1), 25000).unref();
+    });
+}
+module.exports = { app, initialize, stop };

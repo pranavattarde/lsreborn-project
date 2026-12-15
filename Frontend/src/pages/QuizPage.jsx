@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getAuthToken } from '../auth';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import { BrainCircuit, CheckCircle, XCircle, AlertTriangle, Clock } from 'lucide-react';
@@ -9,43 +10,26 @@ const QuizPage = ({ user, setPage }) => {
     const [answers, setAnswers] = useState({});
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState('');
     const [result, setResult] = useState(null); // { passed: boolean, score: number, total: number, message: string }
 
-    const isAdmin = user && (user.isAdmin || user.isStaff);
+    const isAdmin = user?.isAdmin;
+    const [attemptId, setAttemptId] = useState(null);
 
     useEffect(() => {
-        fetch(`${import.meta.env.VITE_API_URL}/api/forms/quiz`, {
-            headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
-        })
-            .then(async res => {
-                const data = await res.json();
-                if (!res.ok) {
-                    if (res.status === 403) {
-                        if (data.status === 'cooldown') {
-                            setResult({ status: 'cooldown', message: "You are currently on cooldown.", expiry: data.expiry });
-                        } else if (data.status === 'pending') {
-                            setResult({ status: 'pending', message: "Your application is pending approval." });
-                        } else {
-                            setResult({ status: 'error', message: data.message || "Access Denied" });
-                        }
-                    } else {
-                        alert(data.message || "Error loading quiz");
-                        setPage('home');
-                    }
-                    return null;
-                }
-                return data;
-            })
-            .then(data => {
-                if (data) {
-                    setQuestions(data);
-                    setLoading(false);
-                }
-            })
-            .catch(err => {
-                console.error(err);
-                setLoading(false);
-            });
+        const controller = new AbortController();
+        fetch((import.meta.env.VITE_API_URL || '') + '/api/forms/quiz', {
+            headers: { Authorization: 'Bearer ' + getAuthToken() },
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)])
+        }).then(async res => {
+            const data = await res.json();
+            if (!res.ok || !data.questions?.length) throw new Error(data.message || 'Quiz unavailable.');
+            setAttemptId(data.attemptId);
+            setQuestions(data.questions);
+        }).catch(err => {
+            if (!controller.signal.aborted) setResult({ status: 'error', message: err.message });
+        }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+        return () => controller.abort();
     }, []);
 
     const handleAnswer = (option) => {
@@ -61,20 +45,29 @@ const QuizPage = ({ user, setPage }) => {
     };
 
     const submitQuiz = async () => {
+        if (submitting) return;
         setSubmitting(true);
+        setSubmitError('');
         const formattedAnswers = Object.entries(answers).map(([q, a]) => ({ question: q, answer: a }));
 
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/forms/submit/whitelist`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/forms/submit/whitelist`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
-                body: JSON.stringify({ answers: formattedAnswers })
+                body: JSON.stringify({ attemptId, answers: formattedAnswers })
             });
+            if (res.status === 429 || res.status >= 500) {
+                setSubmitError('The quiz service is temporarily busy. Your answers are still here. Please retry.');
+                return;
+            }
             const data = await res.json();
-
+            if (!res.ok) {
+                setResult({ status: 'error', message: data.message || 'Unable to submit.' });
+                return;
+            }
             setResult({
                 passed: data.passed,
                 score: data.score,
@@ -83,11 +76,11 @@ const QuizPage = ({ user, setPage }) => {
                 status: data.passed ? 'approved' : 'rejected'
             });
 
-        } catch (e) {
-            console.error(e);
-            alert("Submission error. Please contact staff.");
+        } catch {
+            setSubmitError('Could not confirm your score. Check your connection and retry.');
+        } finally {
+            setSubmitting(false);
         }
-        setSubmitting(false);
     };
 
     if (loading) return <div className="text-center text-cyan-400 pt-20 animate-pulse">Loading Examination...</div>;
@@ -102,7 +95,7 @@ const QuizPage = ({ user, setPage }) => {
 
         let borderColor = 'border-gray-500';
         let icon = <AlertTriangle className="w-24 h-24 text-gray-400" />;
-        let title = "Application Status";
+        let title = isError ? "Quiz unavailable" : "Application Status";
         let titleColor = "text-white";
 
         if (isApproved) {
@@ -158,7 +151,7 @@ const QuizPage = ({ user, setPage }) => {
                                     You can re-apply after: {new Date(result.expiry).toLocaleString()}
                                 </div>
                             )}
-                            {isRejected && !isCooldown && (
+                            {isRejected && !isAdmin && !isCooldown && (
                                 <div className="mt-4 flex items-center gap-3 text-yellow-400 text-sm bg-yellow-400/10 p-3 rounded-lg border border-yellow-400/20">
                                     <AlertTriangle size={18} />
                                     <span>You can re-apply in 24 hours. Please review the server rules.</span>
@@ -206,10 +199,10 @@ const QuizPage = ({ user, setPage }) => {
                     <h3 className="text-xl text-white mb-6 font-medium leading-relaxed">{q.question}</h3>
                     <div className="space-y-3">
                         {q.options.map((opt, idx) => (
-                            <div
+                            <button type="button" aria-pressed={answers[q.question] === opt}
                                 key={idx}
                                 onClick={() => handleAnswer(opt)}
-                                className={`p-4 rounded-lg border cursor-pointer transition-all duration-200 flex items-center gap-3 group ${answers[q.question] === opt
+                                className={`w-full text-left p-4 rounded-lg border cursor-pointer transition-all duration-200 flex items-center gap-3 group ${answers[q.question] === opt
                                         ? 'bg-cyan-500/20 border-cyan-500 text-white shadow-[0_0_15px_rgba(6,182,212,0.2)] transform scale-[1.02]'
                                         : 'bg-gray-800/50 border-gray-700 text-gray-300 hover:bg-gray-700 hover:border-gray-600'
                                     }`}
@@ -218,12 +211,13 @@ const QuizPage = ({ user, setPage }) => {
                                     {answers[q.question] === opt && <div className="w-1.5 h-1.5 bg-gray-900 rounded-full" />}
                                 </div>
                                 {opt}
-                            </div>
+                            </button>
                         ))}
                     </div>
                 </div>
 
-                <div className="flex justify-between items-center border-t border-gray-800 pt-6">
+                {submitError && <p role="alert" className="mb-4 text-amber-200">{submitError}</p>}
+                <div className="flex flex-wrap gap-3 justify-between items-center border-t border-gray-800 pt-6">
                     <div className="w-full bg-gray-800 h-1.5 rounded-full max-w-[200px] overflow-hidden">
                         <div className="bg-cyan-500 h-full transition-all duration-300" style={{ width: `${((currentQuestion + 1) / questions.length) * 100}%` }}></div>
                     </div>

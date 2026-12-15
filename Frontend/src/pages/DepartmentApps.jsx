@@ -1,32 +1,83 @@
 import React, { useState, useEffect } from 'react';
+import { getAuthToken } from '../auth';
+import { useApplicationDraft } from './useApplicationDraft';
+import AIQualityHUD from '../components/AIQualityHUD';
 import Card from '../components/Card';
 import { Loader2, CheckCircle2 } from 'lucide-react';
 
-const DepartmentApp = ({ type, user }) => {
-    const [formData, setFormData] = useState({});
+    // Subcomponents
+    const Input = ({ label, name, type = 'text', value, readOnly, placeholder, onChange, formData }) => (
+        <div>
+            <label htmlFor={name} className="block text-slate-300 text-sm font-medium mb-1">{label}</label>
+            <input
+                type={type}
+                min={type === 'number' ? 1 : undefined} max={type === 'number' ? 120 : undefined}
+                maxLength={name === 'hours' ? 80 : 100}
+                id={name} name={name}
+                value={value !== undefined ? value : (formData[name] || '')}
+                readOnly={readOnly}
+                placeholder={placeholder}
+                onChange={onChange}
+                required
+                className={`w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-slate-100 text-sm focus:border-blue-500 focus:outline-none ${readOnly ? 'opacity-60 cursor-not-allowed' : ''}`}
+            />
+        </div>
+    );
+
+    const TextArea = ({ label, name, rows = 3, placeholder, onChange, formData }) => (
+        <div>
+            <label htmlFor={name} className="block text-slate-300 text-sm font-medium mb-1">{label}</label>
+            <textarea
+                id={name} name={name}
+                rows={rows} maxLength={4000}
+                value={formData[name] || ''}
+                placeholder={placeholder}
+                onChange={onChange}
+                required
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-slate-100 text-sm focus:border-blue-500 focus:outline-none"
+            />
+            <AIQualityHUD inputText={formData[name]} />
+        </div>
+    );
+
+    const SubmitButton = ({ loading, color = 'bg-blue-600' }) => (
+        <button
+            type="submit"
+            disabled={loading}
+            className={`w-full ${color} hover:brightness-110 text-white font-medium py-3 rounded-lg transition-all duration-200 flex items-center justify-center gap-2 ${loading ? 'opacity-50 cursor-not-allowed' : ''}`}
+        >
+            {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Submit Application'}
+        </button>
+    );
+
+const DepartmentForm = ({ type, user }) => {
+    const [formData, setFormData] = useApplicationDraft(user.id, type);
     const [loading, setLoading] = useState(false);
     const [success, setSuccess] = useState(false);
     const [error, setError] = useState(null);
     const [appStatus, setAppStatus] = useState(null);
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'https://lsreborn-backend.onrender.com';
+    const apiUrl = import.meta.env.VITE_API_URL || '';
 
     useEffect(() => {
+        const controller = new AbortController();
         const fetchStatus = async () => {
             try {
                 const res = await fetch(`${apiUrl}/api/forms/status/${type}`, {
-                    headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+                    headers: { 'Authorization': `Bearer ${getAuthToken()}` },
+                    signal: controller.signal
                 });
                 if (res.ok) {
                     const data = await res.json();
-                    setAppStatus(data.status);
-                }
-            } catch (e) {
-                console.error("Status error:", e);
+                    if (!controller.signal.aborted) setAppStatus(current => current || data.status);
+                } else setError("Could not check your application status. Retry before submitting.");
+            } catch {
+                if (!controller.signal.aborted) setError("Could not check your status. Your draft is still available.");
             }
         };
         fetchStatus();
-    }, [type]);
+        return () => controller.abort();
+    }, [type, apiUrl]);
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -43,70 +94,26 @@ const DepartmentApp = ({ type, user }) => {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
-                body: JSON.stringify({
-                    ...formData,
-                    discordId: user.id
-                })
+                body: JSON.stringify(formData)
             });
 
             const data = await res.json();
 
             if (res.ok) {
+                setFormData({});
                 setSuccess(true);
                 setAppStatus('pending');
             } else {
                 setError(data.message || 'Submission failed');
             }
-        } catch (e) {
+        } catch {
             setError('Server connection error. Please try again.');
         } finally {
             setLoading(false);
         }
     };
-
-    // Subcomponents
-    const Input = ({ label, name, type = 'text', value, readOnly, placeholder, onChange }) => (
-        <div>
-            <label className="block text-slate-300 text-sm font-medium mb-1">{label}</label>
-            <input
-                type={type}
-                name={name}
-                value={value !== undefined ? value : (formData[name] || '')}
-                readOnly={readOnly}
-                placeholder={placeholder}
-                onChange={onChange || handleChange}
-                required
-                className={`w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-slate-100 text-sm focus:border-blue-500 focus:outline-none ${readOnly ? 'opacity-60 cursor-not-allowed' : ''}`}
-            />
-        </div>
-    );
-
-    const TextArea = ({ label, name, rows = 3, placeholder, onChange }) => (
-        <div>
-            <label className="block text-slate-300 text-sm font-medium mb-1">{label}</label>
-            <textarea
-                name={name}
-                rows={rows}
-                value={formData[name] || ''}
-                placeholder={placeholder}
-                onChange={onChange || handleChange}
-                required
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-slate-100 text-sm focus:border-blue-500 focus:outline-none"
-            />
-        </div>
-    );
-
-    const SubmitButton = ({ color = 'bg-blue-600' }) => (
-        <button
-            type="submit"
-            disabled={loading}
-            className={`w-full ${color} hover:brightness-110 text-white font-medium py-3 rounded-lg transition-all duration-200 flex items-center justify-center gap-2 ${loading ? 'opacity-50 cursor-not-allowed' : ''}`}
-        >
-            {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Submit Application'}
-        </button>
-    );
 
     // If application pending
     if (appStatus === 'pending') {
@@ -137,21 +144,22 @@ const DepartmentApp = ({ type, user }) => {
                     {error && <div className="mb-4 p-3 bg-rose-500/20 border border-rose-500/30 rounded-lg text-rose-300 text-sm">{error}</div>}
 
                     <form onSubmit={handleSubmit} className="space-y-6">
+                        <p className="text-xs text-slate-400">Use your own words. LSReborn checks answers as you type. No third-party uploads. Draft answers stay in this tab.</p>
                         <div className="grid md:grid-cols-2 gap-4">
-                            <Input label="Name (IRL)" name="irlName" onChange={handleChange} />
-                            <Input label="Age (IRL)" name="irlAge" type="number" onChange={handleChange} />
-                            <Input label="IC Name" name="icName" onChange={handleChange} />
-                            <Input label="Discord Tag" name="discordId" value={user.username} readOnly />
+                            <Input formData={formData} label="Name (IRL)" name="irlName" onChange={handleChange} />
+                            <Input formData={formData} label="Age (IRL)" name="irlAge" type="number" onChange={handleChange} />
+                            <Input formData={formData} label="IC Name" name="icName" onChange={handleChange} />
+                            <Input formData={formData} label="Discord Tag" name="discordId" value={user.username} readOnly />
                         </div>
 
-                        <TextArea label="Character Backstory" name="backstory" rows={4} onChange={handleChange} />
-                        <TextArea label="Why do you want to join the Police Department?" name="whyJoinPD" rows={3} onChange={handleChange} />
-                        <TextArea label="What is Match of Force and why is it important?" name="matchOfForce" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="Character Backstory" name="backstory" rows={4} onChange={handleChange} />
+                        <TextArea formData={formData} label="Why do you want to join the Police Department?" name="whyJoinPD" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="What is Match of Force and why is it important?" name="matchOfForce" rows={3} onChange={handleChange} />
 
-                        <TextArea label="How would you handle rule breakers?" name="ruleBreakers" onChange={handleChange} />
-                        <TextArea label="What actions should we take if you fail as a Cop?" name="unprofessional" onChange={handleChange} />
+                        <TextArea formData={formData} label="How would you handle rule breakers?" name="ruleBreakers" onChange={handleChange} />
+                        <TextArea formData={formData} label="What actions should we take if you fail as a Cop?" name="unprofessional" onChange={handleChange} />
 
-                        <SubmitButton color="bg-blue-600" />
+                        <SubmitButton loading={loading} color="bg-blue-600" />
                     </form>
                 </Card>
             </div>
@@ -172,21 +180,22 @@ const DepartmentApp = ({ type, user }) => {
                     {error && <div className="mb-4 p-3 bg-rose-500/20 border border-rose-500/30 rounded-lg text-rose-300 text-sm">{error}</div>}
 
                     <form onSubmit={handleSubmit} className="space-y-6">
+                        <p className="text-xs text-slate-400">Use your own words. LSReborn checks answers as you type. No third-party uploads. Draft answers stay in this tab.</p>
                         <div className="grid md:grid-cols-2 gap-4">
-                            <Input label="Name (IRL)" name="irlName" onChange={handleChange} />
-                            <Input label="Age (IRL)" name="irlAge" type="number" onChange={handleChange} />
-                            <Input label="IC Name" name="icName" onChange={handleChange} />
+                            <Input formData={formData} label="Name (IRL)" name="irlName" onChange={handleChange} />
+                            <Input formData={formData} label="Age (IRL)" name="irlAge" type="number" onChange={handleChange} />
+                            <Input formData={formData} label="IC Name" name="icName" onChange={handleChange} />
                         </div>
 
-                        <TextArea label="Introduce yourself and tell us why you applied for EMS?" name="emsIntro" rows={3} onChange={handleChange} />
-                        <TextArea label="What do you know about the role of EMS?" name="emsRole" rows={3} onChange={handleChange} />
-                        <TextArea label="How would you describe EMS responsibilities?" name="emsResp" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="Introduce yourself and tell us why you applied for EMS?" name="emsIntro" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="What do you know about the role of EMS?" name="emsRole" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="How would you describe EMS responsibilities?" name="emsResp" rows={3} onChange={handleChange} />
 
-                        <TextArea label="What's the first thing you'd do at an accident scene?" name="emsScene" onChange={handleChange} />
-                        <TextArea label="How do you prioritize multiple patients?" name="emsPriority" onChange={handleChange} />
-                        <TextArea label="What does CPR stand for?" name="emsCPR" onChange={handleChange} />
+                        <TextArea formData={formData} label="What's the first thing you'd do at an accident scene?" name="emsScene" onChange={handleChange} />
+                        <TextArea formData={formData} label="How do you prioritize multiple patients?" name="emsPriority" onChange={handleChange} />
+                        <TextArea formData={formData} label="What does CPR stand for?" name="emsCPR" onChange={handleChange} />
 
-                        <SubmitButton color="bg-rose-600" />
+                        <SubmitButton loading={loading} color="bg-rose-600" />
                     </form>
                 </Card>
             </div>
@@ -207,20 +216,21 @@ const DepartmentApp = ({ type, user }) => {
                     {error && <div className="mb-4 p-3 bg-rose-500/20 border border-rose-500/30 rounded-lg text-rose-300 text-sm">{error}</div>}
 
                     <form onSubmit={handleSubmit} className="space-y-6">
+                        <p className="text-xs text-slate-400">Use your own words. LSReborn checks answers as you type. No third-party uploads. Draft answers stay in this tab.</p>
                         <div className="grid md:grid-cols-2 gap-4">
-                            <Input label="Discord Tag" name="discordTag" value={user.username} readOnly />
-                            <Input label="Age (IRL)" name="age" type="number" onChange={handleChange} />
-                            <Input label="Weekly Hours" name="hours" onChange={handleChange} />
+                            <Input formData={formData} label="Discord Tag" name="discordTag" value={user.username} readOnly />
+                            <Input formData={formData} label="Age (IRL)" name="age" type="number" onChange={handleChange} />
+                            <Input formData={formData} label="Weekly Hours" name="hours" onChange={handleChange} />
                         </div>
 
-                        <TextArea label="Have you been staff before? (List details)" name="experience" rows={3} onChange={handleChange} />
-                        <TextArea label="What are staff responsibilities?" name="responsibilities" rows={3} onChange={handleChange} />
-                        <TextArea label="Why staff and not just a player?" name="whyStaff" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="Have you been staff before? (List details)" name="experience" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="What are staff responsibilities?" name="responsibilities" rows={3} onChange={handleChange} />
+                        <TextArea formData={formData} label="Why staff and not just a player?" name="whyStaff" rows={3} onChange={handleChange} />
 
-                        <TextArea label="Define: FailRP, VDM, RDM, Powergaming, Metagaming" name="definitions" rows={4} onChange={handleChange} />
-                        <TextArea label="2 players argue in OOC. What do you do?" name="scenarios" onChange={handleChange} />
-                        <TextArea label="Player accuses another without proof. What do you do?" name="accusation" onChange={handleChange} />
-                        <TextArea label="You see staff abusing powers. What's your response?" name="abuse" onChange={handleChange} />
+                        <TextArea formData={formData} label="Define: FailRP, VDM, RDM, Powergaming, Metagaming" name="definitions" rows={4} onChange={handleChange} />
+                        <TextArea formData={formData} label="2 players argue in OOC. What do you do?" name="scenarios" onChange={handleChange} />
+                        <TextArea formData={formData} label="Player accuses another without proof. What do you do?" name="accusation" onChange={handleChange} />
+                        <TextArea formData={formData} label="You see staff abusing powers. What's your response?" name="abuse" onChange={handleChange} />
 
                         <div className="space-y-2 p-4 bg-purple-900/10 rounded-lg">
                             <p className="text-slate-300 text-sm font-medium">Agreements</p>
@@ -234,7 +244,7 @@ const DepartmentApp = ({ type, user }) => {
                             </label>
                         </div>
 
-                        <SubmitButton color="bg-purple-600" />
+                        <SubmitButton loading={loading} color="bg-purple-600" />
                     </form>
                 </Card>
             </div>
@@ -244,4 +254,6 @@ const DepartmentApp = ({ type, user }) => {
     return null;
 };
 
-export default DepartmentApp;
+export default function DepartmentApp(props) {
+    return <DepartmentForm key={props.user.id + props.type} {...props} />;
+}

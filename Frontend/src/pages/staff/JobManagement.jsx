@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from 'react';
+import { ReviewAnswers } from '../../components/AIQualityHUD';
+import { answerLabels } from '../answerLabels';
 import Card from '../../components/Card';
-import AnimatedButton from '../../components/AnimatedButton';
+import { getAuthToken } from '../../auth';
 import Modal from '../../components/Modal';
 import { ToggleLeft, ToggleRight, Loader2, Zap, User, Clock, Shield, Heart, FileText, Briefcase, CheckCircle, XCircle, AlertCircle, ChevronDown, Settings, Calendar, Disc } from 'lucide-react';
 
 const JobManagement = ({ user }) => {
-    const [activeTab, setActiveTab] = useState('pd');
-    const [apps, setApps] = useState([]);
+    const [activeTab, setActiveTab] = useState(user.isAdmin ? 'staff' : user.isPDLead ? 'pd' : 'ems');
+    const [results, setResults] = useState(null);
+    const apps = results?.department === activeTab ? results.rows : [];
+    const [revision, setRevision] = useState(0);
+    const [refreshing, setRefreshing] = useState(true);
     const [loading, setLoading] = useState(false);
     const [settings, setSettings] = useState({});
     const [uiMessage, setUIMessage] = useState('');
@@ -14,63 +19,67 @@ const JobManagement = ({ user }) => {
     const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
 
     const isAdmin = user.isAdmin;
-    // Authorized if Admin, Staff, PD Lead, or EMS Lead
-    const isAuthorized = user.isStaff || user.isAdmin || user.isPDLead || user.isEMSLead;
+    const isAuthorized = user.isAdmin || user.isPDLead || user.isEMSLead;
 
     // Permissions for specific tabs
     const showPD = user.isPDLead || user.isAdmin;
     const showEMS = user.isEMSLead || user.isAdmin;
     const showStaff = user.isAdmin;
 
-    useEffect(() => {
-        if (!isAuthorized) return;
-        // Auto-select tab based on role priority
-        if (showPD && !showEMS && !showStaff) setActiveTab('pd');
-        else if (showEMS && !showPD && !showStaff) setActiveTab('ems');
-        else if (showStaff) setActiveTab('staff');
-        // Fallback or default behavior handled by initial state 'pd'
-    }, [user, isAuthorized]);
-
-    const fetchSettings = async () => {
+    const fetchSettings = async signal => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings?t=${Date.now()}`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings`, {
+                headers: { Authorization: `Bearer ${getAuthToken()}` }, signal
             });
-            if (res.ok) {
-                const data = await res.json();
-                const settingsMap = data.reduce((acc, item) => ({ ...acc, [item.form_name]: item }), {});
-                setSettings(settingsMap);
+            if (!res.ok) throw new Error();
+            const data = await res.json();
+            if (!signal?.aborted) setSettings(Object.fromEntries(data.map(item => [item.form_name, item])));
+        } catch {
+            if (!signal?.aborted) {
+                setSettings({});
+                setUIMessage('Error loading form settings. Please refresh.');
             }
-        } catch (e) {
-            console.error("Failed to fetch settings:", e);
         }
     };
 
-    const fetchApps = async () => {
-        if (!isAuthorized) return;
-        setLoading(true);
-        try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/${activeTab}`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
-            });
-            if (res.ok) setApps(await res.json());
-        } catch (e) { console.error("Failed to fetch apps:", e); }
-        setLoading(false);
-    };
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchSettings(controller.signal);
+        return () => controller.abort();
+    }, []);
 
     useEffect(() => {
-        fetchSettings();
-        fetchApps();
-    }, [activeTab, isAuthorized]);
+        if (!isAuthorized || activeTab === 'whitelist') return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        setRefreshing(true);
+        setResults(null);
+        async function load() {
+            try {
+                const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}`, {
+                    headers: { Authorization: `Bearer ${getAuthToken()}` }, signal
+                });
+                if (!res.ok) throw new Error();
+                const rows = await res.json();
+                if (!signal.aborted) setResults({ department: activeTab, rows });
+            } catch {
+                if (!signal.aborted) setUIMessage('Error loading applications. Please refresh.');
+            } finally {
+                if (!signal.aborted) setRefreshing(false);
+            }
+        }
+        load();
+        return () => controller.abort();
+    }, [activeTab, isAuthorized, revision]);
 
     const handleAction = async (id, status) => {
         setLoading(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/${activeTab}/${id}`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}/${id}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ status })
             });
@@ -82,7 +91,7 @@ const JobManagement = ({ user }) => {
         } catch (e) {
             setUIMessage(`Error processing action: ${e.message}`);
         } finally {
-            fetchApps();
+            setRevision(current => current + 1);
             setLoading(false);
             setTimeout(() => setUIMessage(''), 3000);
         }
@@ -103,11 +112,11 @@ const JobManagement = ({ user }) => {
         // currentStatus comes from DB as 0 or 1. 
         const newState = currentStatus ? 0 : 1;
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings/toggle`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ formName, isOpen: newState })
             });
@@ -132,11 +141,11 @@ const JobManagement = ({ user }) => {
         }
         setLoading(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings/whitelist/switch`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ type: newType })
             });
@@ -154,8 +163,8 @@ const JobManagement = ({ user }) => {
         }
     };
 
-    const currentFormSetting = settings[activeTab] || { is_open: 1, type: 'form' };
-    const whitelistSetting = settings['whitelist'] || { is_open: 1, type: 'quiz' };
+    const currentFormSetting = settings[activeTab] || { is_open: false };
+    const whitelistSetting = settings['whitelist'] || { is_open: false };
 
     // Determine if User can toggle CURRENT tab
     const canToggleCurrent = isAdmin || (activeTab === 'pd' && user.isPDLead) || (activeTab === 'ems' && user.isEMSLead);
@@ -165,7 +174,7 @@ const JobManagement = ({ user }) => {
             <div className="p-2 bg-gray-800 rounded-md text-cyan-400">
                 <Icon size={18} />
             </div>
-            <div>
+            <div className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-0.5">{label}</span>
                 <span className="text-gray-200 font-medium break-words">{value}</span>
             </div>
@@ -174,7 +183,7 @@ const JobManagement = ({ user }) => {
 
     return (
         <div className="animate-fade-in space-y-6">
-            <div className="flex flex-col md:flex-row justify-between items-end border-b border-cyan-500/20 pb-4 gap-4">
+            <div className="flex flex-col xl:flex-row justify-between xl:items-end border-b border-cyan-500/20 pb-4 gap-4">
                 <div>
                     <h2 className="text-3xl font-bold text-cyan-400 flex items-center gap-2">
                         {activeTab === 'pd' && <Shield className="text-blue-500" />}
@@ -188,11 +197,11 @@ const JobManagement = ({ user }) => {
                 </div>
 
                 {/* STATUS TOGGLE */}
-                {canToggleCurrent && (
-                    <div className="flex items-center space-x-4 bg-gray-900/50 p-2 rounded-lg border border-gray-700">
+                {canToggleCurrent && settings[activeTab] && (
+                    <div className="flex flex-wrap items-center gap-2 bg-gray-900/50 p-2 rounded-lg border border-gray-700">
                         <span className="text-gray-400 text-xs uppercase font-bold tracking-wider px-2">Applications Status</span>
                         <button
-                            onClick={() => toggleFormStatus(activeTab, currentFormSetting.is_open)}
+                            disabled={loading} onClick={() => toggleFormStatus(activeTab, currentFormSetting.is_open)}
                             className={`flex items-center gap-2 px-4 py-1.5 rounded-md font-bold text-sm transition-all shadow-lg ${currentFormSetting.is_open
                                 ? 'bg-gradient-to-r from-green-600 to-green-500 text-white shadow-green-900/30 ring-1 ring-green-400/50'
                                 : 'bg-gradient-to-r from-red-600 to-red-500 text-white shadow-red-900/30 ring-1 ring-red-400/50'}`}
@@ -206,16 +215,16 @@ const JobManagement = ({ user }) => {
 
             {/* TAB NAVIGATION */}
             <div className="flex gap-2 mb-6 overflow-x-auto pb-2">
-                {showPD && <button onClick={() => { setActiveTab('pd'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'pd' ? 'bg-blue-600/20 text-blue-400 border-blue-500/50 shadow-lg shadow-blue-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Shield size={16} /> Police Dept</button>}
-                {showEMS && <button onClick={() => { setActiveTab('ems'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'ems' ? 'bg-red-600/20 text-red-400 border-red-500/50 shadow-lg shadow-red-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Heart size={16} /> EMS</button>}
-                {showStaff && <button onClick={() => { setActiveTab('staff'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'staff' ? 'bg-purple-600/20 text-purple-400 border-purple-500/50 shadow-lg shadow-purple-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Zap size={16} /> Staff Apps</button>}
+                {showPD && <button disabled={loading} onClick={() => { setActiveTab('pd'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'pd' ? 'bg-blue-600/20 text-blue-400 border-blue-500/50 shadow-lg shadow-blue-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Shield size={16} /> Police Dept</button>}
+                {showEMS && <button disabled={loading} onClick={() => { setActiveTab('ems'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'ems' ? 'bg-red-600/20 text-red-400 border-red-500/50 shadow-lg shadow-red-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Heart size={16} /> EMS</button>}
+                {showStaff && <button disabled={loading} onClick={() => { setActiveTab('staff'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'staff' ? 'bg-purple-600/20 text-purple-400 border-purple-500/50 shadow-lg shadow-purple-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Zap size={16} /> Staff Apps</button>}
 
                 {isAdmin && <div className="h-8 w-px bg-gray-700 mx-2 self-center"></div>}
-                {isAdmin && <button onClick={() => { setActiveTab('whitelist'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'whitelist' ? 'bg-cyan-600/20 text-cyan-400 border-cyan-500/50 shadow-lg shadow-cyan-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Settings size={16} /> Whitelist Config</button>}
+                {isAdmin && <button disabled={loading} onClick={() => { setActiveTab('whitelist'); setSelectedApp(null); }} className={`flex items-center gap-2 px-5 py-2.5 rounded-lg border transition-all text-sm font-bold ${activeTab === 'whitelist' ? 'bg-cyan-600/20 text-cyan-400 border-cyan-500/50 shadow-lg shadow-cyan-900/20' : 'bg-gray-900/40 text-gray-400 border-gray-800 hover:bg-gray-800 hover:text-white'}`}><Settings size={16} /> Whitelist Config</button>}
             </div>
 
             {/* Special View for Whitelist Config Tab */}
-            {activeTab === 'whitelist' && isAdmin && (
+            {activeTab === 'whitelist' && isAdmin && settings.whitelist && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-fade-in">
                     <Card className="border-cyan-500/20 bg-gradient-to-br from-gray-900 to-cyan-900/10">
                         <h3 className="text-xl font-bold text-white mb-2 flex items-center gap-2"><ToggleRight className="text-cyan-400" /> Master Control</h3>
@@ -224,7 +233,7 @@ const JobManagement = ({ user }) => {
                         <div className="p-4 bg-black/30 rounded-lg border border-cyan-500/10 flex items-center justify-between">
                             <span className="font-bold text-gray-300">Application Access</span>
                             <button
-                                onClick={() => toggleFormStatus('whitelist', whitelistSetting.is_open)}
+                                disabled={loading} onClick={() => toggleFormStatus('whitelist', whitelistSetting.is_open)}
                                 className={`flex items-center gap-2 px-6 py-2 rounded-lg font-bold transition-all ${whitelistSetting.is_open ? 'bg-green-600 hover:bg-green-500 text-white shadow-lg shadow-green-900/30' : 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-900/30'}`}
                             >
                                 {whitelistSetting.is_open ? 'ENABLED' : 'DISABLED'}
@@ -238,14 +247,14 @@ const JobManagement = ({ user }) => {
 
                         <div className="grid grid-cols-2 gap-4">
                             <button
-                                onClick={() => switchWhitelistType('quiz')}
+                                disabled={loading} onClick={() => switchWhitelistType('quiz')}
                                 className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all ${whitelistSetting.type === 'quiz' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:bg-gray-800'}`}
                             >
                                 <Zap size={24} className={whitelistSetting.type === 'quiz' ? 'text-blue-400' : 'text-gray-500'} />
                                 <span className="font-bold">Quiz Mode</span>
                             </button>
                             <button
-                                onClick={() => switchWhitelistType('form')}
+                                disabled={loading} onClick={() => switchWhitelistType('form')}
                                 className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all ${whitelistSetting.type === 'form' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:bg-gray-800'}`}
                             >
                                 <FileText size={24} className={whitelistSetting.type === 'form' ? 'text-blue-400' : 'text-gray-500'} />
@@ -263,7 +272,7 @@ const JobManagement = ({ user }) => {
                 </div>
             )}
 
-            {loading && activeTab !== 'whitelist' ? (
+            {(loading || refreshing) && activeTab !== 'whitelist' ? (
                 <div className="text-center py-20">
                     <Loader2 className="animate-spin w-10 h-10 text-cyan-500 mx-auto mb-4" />
                     <p className="text-gray-400">Loading department data...</p>
@@ -273,8 +282,8 @@ const JobManagement = ({ user }) => {
                     {activeTab !== 'whitelist' && apps.map(app => (
                         <Card key={app.id} className={`group border border-transparent hover:border-cyan-500/30 transition-all ${activeTab === 'pd' ? 'hover:shadow-blue-900/10' : activeTab === 'ems' ? 'hover:shadow-red-900/10' : ''}`}>
                             <div className="flex flex-col md:flex-row justify-between items-start gap-4">
-                                <div className="flex-1 w-full">
-                                    <div className="flex items-center gap-4 mb-4">
+                                <div className="min-w-0 flex-1 w-full">
+                                    <div className="flex flex-wrap items-center gap-4 mb-4 [overflow-wrap:anywhere]">
                                         <div className={`w-10 h-10 rounded-lg flex items-center justify-center text-lg font-bold ${activeTab === 'pd' ? 'bg-blue-600/20 text-blue-400' : activeTab === 'ems' ? 'bg-red-600/20 text-red-400' : 'bg-purple-600/20 text-purple-400'}`}>
                                             {activeTab === 'pd' ? <Shield size={20} /> : activeTab === 'ems' ? <Heart size={20} /> : <Zap size={20} />}
                                         </div>
@@ -288,7 +297,7 @@ const JobManagement = ({ user }) => {
                                     </div>
 
                                     {/* Action Buttons */}
-                                    <div className="flex items-center gap-3 mb-4">
+                                    <div className="flex flex-wrap items-center gap-3 mb-4">
                                         <button
                                             onClick={() => { setSelectedApp(app); setIsDetailModalOpen(true); }}
                                             className="text-cyan-400 hover:text-cyan-300 text-sm font-medium flex items-center gap-1 transition-colors"
@@ -307,7 +316,7 @@ const JobManagement = ({ user }) => {
                             </div>
                         </Card>
                     ))}
-                    {activeTab !== 'whitelist' && apps.length === 0 && (
+                    {activeTab !== 'whitelist' && results?.department === activeTab && apps.length === 0 && (
                         <div className="text-center py-16 bg-gray-900/30 rounded-xl border border-gray-800 border-dashed">
                             <Briefcase className="mx-auto text-gray-600 mb-4" size={48} />
                             <p className="text-gray-400 text-lg">No applications found.</p>
@@ -326,19 +335,19 @@ const JobManagement = ({ user }) => {
                 {selectedApp && (
                     <div className="space-y-6 max-h-[75vh] overflow-y-auto overflow-x-hidden">
                         {/* Header - Department colored */}
-                        <div className={`flex items-center gap-6 pb-6 border-b border-gray-700/50 -mx-6 -mt-6 px-6 pt-6 mb-6 ${activeTab === 'pd' ? 'bg-gradient-to-r from-blue-900/30 to-transparent' : activeTab === 'ems' ? 'bg-gradient-to-r from-red-900/30 to-transparent' : 'bg-gradient-to-r from-purple-900/30 to-transparent'}`}>
-                            <div className={`w-20 h-20 rounded-2xl flex items-center justify-center shadow-lg ${activeTab === 'pd' ? 'bg-blue-600/20 text-blue-400 ring-2 ring-blue-500/30' : activeTab === 'ems' ? 'bg-red-600/20 text-red-400 ring-2 ring-red-500/30' : 'bg-purple-600/20 text-purple-400 ring-2 ring-purple-500/30'}`}>
+                        <div className={`flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 pb-6 border-b border-gray-700/50 -mx-6 -mt-6 px-6 pt-6 mb-6 ${activeTab === 'pd' ? 'bg-gradient-to-r from-blue-900/30 to-transparent' : activeTab === 'ems' ? 'bg-gradient-to-r from-red-900/30 to-transparent' : 'bg-gradient-to-r from-purple-900/30 to-transparent'}`}>
+                            <div className={`shrink-0 w-14 h-14 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center shadow-lg ${activeTab === 'pd' ? 'bg-blue-600/20 text-blue-400 ring-2 ring-blue-500/30' : activeTab === 'ems' ? 'bg-red-600/20 text-red-400 ring-2 ring-red-500/30' : 'bg-purple-600/20 text-purple-400 ring-2 ring-purple-500/30'}`}>
                                 {activeTab === 'pd' ? <Shield size={36} /> : activeTab === 'ems' ? <Heart size={36} /> : <Zap size={36} />}
                             </div>
-                            <div className="flex-1">
-                                <h3 className="text-2xl font-bold text-white flex items-center gap-3 mb-1">
+                            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                                <h3 className="text-2xl font-bold text-white flex flex-wrap items-center gap-3 mb-1">
                                     {selectedApp.character_name || 'Applicant'}
                                     <span className={`text-xs font-extrabold px-3 py-1 rounded-full uppercase tracking-wider ${selectedApp.status === 'approved' ? 'bg-green-500/20 text-green-400 border border-green-500/30' : selectedApp.status === 'rejected' ? 'bg-red-500/20 text-red-400 border border-red-500/30' : 'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30'}`}>
                                         {selectedApp.status}
                                     </span>
                                 </h3>
-                                <p className="text-gray-400 flex items-center gap-2">
-                                    <Disc size={14} /> Discord ID: <span className="text-cyan-400 font-mono">{selectedApp.discord_id}</span>
+                                <p className="text-gray-400 flex flex-wrap items-center gap-2">
+                                    <Disc size={14} /> Discord ID: <span className="text-cyan-400 font-mono break-all">{selectedApp.discord_id}</span>
                                 </p>
                                 <p className="text-gray-500 text-sm mt-1">
                                     <Clock size={12} className="inline mr-1" /> Submitted: {new Date(selectedApp.submitted_at).toLocaleString()}
@@ -353,6 +362,8 @@ const JobManagement = ({ user }) => {
                             <DetailItem icon={Clock} label="Weekly Hours" value={selectedApp.weekly_hours || 'N/A'} />
                         </div>
 
+                        {selectedApp.review_reason && <p className="text-amber-200">Review note · {selectedApp.review_reason}</p>}
+                        {selectedApp.responses ? <ReviewAnswers answers={selectedApp.responses} labels={answerLabels} originality={selectedApp.originality} /> : <>
                         {/* PD Specific Fields */}
                         {activeTab === 'pd' && (
                             <div className="space-y-4">
@@ -450,9 +461,10 @@ const JobManagement = ({ user }) => {
                             </div>
                         )}
 
+                        </>}
                         {/* Actions for pending */}
                         {selectedApp.status === 'pending' && (
-                            <div className="flex gap-4 pt-6 border-t border-gray-700/50">
+                            <div className="flex flex-col sm:flex-row gap-4 pt-6 border-t border-gray-700/50">
                                 <button onClick={() => { setIsDetailModalOpen(false); handleAction(selectedApp.id, 'approved'); }} className={`flex-1 flex items-center justify-center gap-3 text-white px-6 py-4 rounded-xl text-base font-bold transition-all shadow-lg ${activeTab === 'pd' ? 'bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 shadow-blue-900/30' : activeTab === 'ems' ? 'bg-gradient-to-r from-red-600 to-red-500 hover:from-red-500 hover:to-red-400 shadow-red-900/30' : 'bg-gradient-to-r from-purple-600 to-purple-500 hover:from-purple-500 hover:to-purple-400 shadow-purple-900/30'}`}>
                                     <CheckCircle size={20} /> Approve Application
                                 </button>

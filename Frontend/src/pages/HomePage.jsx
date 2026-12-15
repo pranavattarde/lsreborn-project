@@ -18,9 +18,9 @@ const TeamMember = ({ name, role, desc, image }) => {
 
                     {/* MANUAL IMAGE SOURCE */}
                     <img
-                        src={image}
+                        src={image} loading="lazy"
                         alt={name}
-                        onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${name}&background=0d1117&color=22d3ee&size=256` }} // Fallback if file not found
+                        onError={(e) => { e.target.src = '/kaizen_city_logo.png'; }} // Fallback if file not found
                         className="absolute inset-0 w-full h-full object-cover opacity-60 group-hover:opacity-40 transition-opacity duration-500"
                     />
 
@@ -47,30 +47,28 @@ const TeamMember = ({ name, role, desc, image }) => {
 };
 
 const HomePage = ({ setPage, onApplyClick }) => {
-    const [status, setStatus] = useState({ online: false, players: 0, maxPlayers: 0 });
+    const [status, setStatus] = useState({ online: 'fetching', players: 0, maxPlayers: 0 });
     const [showAllTeam, setShowAllTeam] = useState(false);
 
     useEffect(() => {
-        const fetchStatus = () => {
-            setStatus(prevStatus => ({ ...prevStatus, online: 'fetching' }));
-            let apiUrl = 'http://localhost:3001';
+        const controller = new AbortController();
+        let timer;
+        const fetchStatus = async () => {
             try {
-                if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_URL) {
-                    apiUrl = import.meta.env.VITE_API_URL;
-                }
-            } catch (e) { console.warn("Env check failed"); }
-
-            fetch(`${apiUrl}/api/status`)
-                .then(res => res.json())
-                .then(data => setStatus(data))
-                .catch(err => {
-                    console.error("Failed to fetch server status:", err);
-                    setStatus({ online: false, players: 0, maxPlayers: 0 });
+                const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/status', {
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)])
                 });
+                if (!res.ok) throw new Error();
+                const fresh = await res.json();
+                if (!controller.signal.aborted) setStatus(fresh);
+            } catch {
+                if (!controller.signal.aborted) setStatus({ online: false, players: 0, maxPlayers: 0 });
+            } finally {
+                if (!controller.signal.aborted) timer = setTimeout(fetchStatus, 30000);
+            }
         };
         fetchStatus();
-        const interval = setInterval(fetchStatus, 30000);
-        return () => clearInterval(interval);
+        return () => { controller.abort(); clearTimeout(timer); };
     }, []);
 
     // --- MANUAL IMAGE PATHS ---
@@ -118,7 +116,7 @@ const HomePage = ({ setPage, onApplyClick }) => {
         { name: 'Danny', role: 'EMS Management & Staff', desc: 'Fastest response in the server', hidden: true, image: '/Media/Danny-Avatar.png' },
         { name: 'Cheeku', role: 'Staff', desc: 'Most Peaceful guy, never ever abuses', hidden: true, image: '/Media/Draken-Avatar.png' },
         { name: 'Wangu', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/Media/Wangu-Avatar.png' },
-        { name: 'Leo', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/Media/Leo-Avatar.png' },
+        { name: 'Leo', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/kaizen_city_logo.png' },
 
         // { name: 'DaddyWoo', role: 'Staff', desc: 'Watching over the city to ensure everyone has a good time.', hidden: true, image: '/Media/DaddyWoo-Avatar.png' },
     ];
@@ -132,7 +130,7 @@ const HomePage = ({ setPage, onApplyClick }) => {
                 <div className="absolute inset-0 w-full h-full z-0">
                     <div className="absolute inset-0 bg-gray-950/70 z-10"></div>
                     <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-transparent to-transparent z-10 h-full"></div>
-                    <video autoPlay loop muted playsInline className="w-full h-full object-cover">
+                    <video poster="/Media/LSR_Bg.png" autoPlay loop muted playsInline className="w-full h-full object-cover">
                         <source src="https://cdn.discordapp.com/attachments/1080221764562137158/1149341142544760842/gta.mp4" type="video/mp4" />
                     </video>
                 </div>
@@ -184,7 +182,7 @@ const HomePage = ({ setPage, onApplyClick }) => {
                                     )}
                                 </div>
                                 <h3 className="text-2xl md:text-3xl font-bold text-white">
-                                    {status.online === 'fetching' ? 'Connecting...' : (status.online ? 'Live Server' : 'Offline')}
+                                    {status.online === 'fetching' ? 'Connecting...' : (status.online ? 'Live Server' : 'Status unavailable')}
                                 </h3>
                             </div>
                             <div className="mt-6 md:mt-8">
@@ -228,8 +226,7 @@ const HomePage = ({ setPage, onApplyClick }) => {
                             <div className="absolute inset-0 z-10 pointer-events-auto cursor-none"></div>
                             <iframe
                                 className="w-full h-full"
-                                src="https://www.youtube.com/embed/Xr3GZDRQ1lo?autoplay=1&mute=1&loop=1&playlist=Xr3GZDRQ1lo&controls=0&rel=0&showinfo=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1"
-                                title="Server Trailer"
+                                title="LSReborn official trailer" loading="lazy" src="https://www.youtube.com/embed/Xr3GZDRQ1lo?autoplay=1&mute=1&loop=1&playlist=Xr3GZDRQ1lo&controls=0&rel=0&showinfo=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1"
                                 frameBorder="0"
                                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                                 allowFullScreen>

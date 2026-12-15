@@ -2,72 +2,25 @@ import React, { useState, useEffect } from 'react';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import AIQualityHUD from '../components/AIQualityHUD';
-import { ShieldCheck, Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Clock, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
+import { Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
+import { getAuthToken } from '../auth';
+import { useApplicationDraft } from './useApplicationDraft';
 import DepartmentApp from './DepartmentApps';
 import QuizPage from './QuizPage';
 
-// New component for the closed/disabled state
-const ClosedFormUI = ({ title, message }) => (
-    <Card className="text-center max-w-lg mx-auto bg-gray-900/80 border border-yellow-500/30">
-        <Clock className="mx-auto text-yellow-400 h-16 w-16 mb-4 animate-pulse" />
-        <h2 className="text-2xl font-bold text-yellow-300 mb-4">{title}</h2>
-        <p className="text-gray-300 mb-6 leading-relaxed">
-            {message}
-        </p>
-        <p className="text-cyan-400 font-medium">Stay tuned and Join our Discord for updates!</p>
-    </Card>
-);
-
 // Whitelist Form Application (Written Application UI)
 const WhitelistForm = ({ user }) => {
-    const [formData, setFormData] = useState({});
+    const [formData, setFormData] = useApplicationDraft(user.id, 'whitelist');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(false);
 
-    // AI Validation State
-    const [aiAnalysis, setAiAnalysis] = useState(null);
-    const [isPlagiarized, setIsPlagiarized] = useState(false);
-    const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [aiUnavailable, setAiUnavailable] = useState(false);
-
-    const handleChange = (e) => {
-        setFormData({ ...formData, [e.target.name]: e.target.value });
-        if (aiAnalysis) setIsAnalyzing(true);
-    };
-
-    // AI Analysis callback - handles AI service failures
-    const handleAnalysisComplete = (data) => {
-        if (data.aiUnavailable) {
-            setAiUnavailable(true);
-            setAiAnalysis(null);
-        } else {
-            setAiAnalysis(data.analysis);
-            setAiUnavailable(false);
-        }
-        setIsPlagiarized(data.plagiarism?.isPlagiarized || false);
-        setIsAnalyzing(false);
-    };
-
-    // Validation check - Do NOT block if AI is unavailable
-    const isSubmitDisabled = () => {
-        // Only block if AI gave us a score AND it's too low
-        if (aiAnalysis && aiAnalysis.quality < 60 && !aiUnavailable) return true;
-        if (isPlagiarized) return true;
-        if (isAnalyzing) return true;
-        return false;
-    };
-
-    const handleSubmit = async (e) => {
+    const handleChange = e => setFormData({ ...formData, [e.target.name]: e.target.value });
+    const handleSubmit = async e => {
         e.preventDefault();
-        if (isSubmitDisabled()) {
-            setError('Please complete AI validation requirements.');
-            return;
-        }
+        if (loading || success) return;
         setLoading(true);
         setError(null);
-        setSuccess(false);
-
         // Client-side validation for word count
         const backstory = formData.backstory || "";
         const wordCount = backstory.trim().split(/\s+/).length;
@@ -79,12 +32,6 @@ const WhitelistForm = ({ user }) => {
 
         const payload = {
             ...formData,
-            aiValidation: {
-                qualityScore: aiAnalysis?.quality || 0,
-                uniquenessScore: aiAnalysis?.uniqueness || 0,
-                aiProbability: aiAnalysis?.aiProbability || 0,
-                isPlagiarized
-            },
             questions: {
                 foundUs: formData.foundUs || "",
                 experience: formData.experience || ""
@@ -92,28 +39,18 @@ const WhitelistForm = ({ user }) => {
         };
 
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/applications`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/applications`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify(payload)
             });
 
-            const responseText = await res.text();
-            let data;
-            try {
-                data = JSON.parse(responseText);
-            } catch (jsonError) {
-                console.error("Server returned non-JSON response:", responseText);
-                throw new Error(`Server Error: ${res.status} ${res.statusText}. The server returned an invalid response.`);
-            }
-
-            if (!res.ok) {
-                throw new Error(data.message || "Server Error");
-            }
-
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.message || 'Unable to save your application. Please retry.');
+            setFormData({});
             setSuccess(true);
             setTimeout(() => window.location.reload(), 2000);
         } catch (e) {
@@ -126,7 +63,7 @@ const WhitelistForm = ({ user }) => {
     return (
         <Card className="max-w-4xl mx-auto pt-10 pb-20">
             <h2 className="text-3xl font-bold text-cyan-400 mb-4">Citizenship Application (Written)</h2>
-            <p className="text-gray-400 mb-6">Please fill out the full written application form below.</p>
+            <p className="text-gray-400 mb-6">Use your own words. LSReborn checks your answers as you type without sending them to outside services. Draft answers stay in this tab.</p>
 
             {error && (
                 <div className="mb-6 p-4 bg-red-500/20 border border-red-500/50 rounded-lg text-red-200 animate-fade-in">
@@ -143,53 +80,49 @@ const WhitelistForm = ({ user }) => {
             <form onSubmit={handleSubmit} className="space-y-6">
                 <div className="grid md:grid-cols-2 gap-6">
                     <div>
-                        <label className="block text-sm font-medium text-cyan-300 mb-1">IRL Name</label>
-                        <input name="irlName" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
+                        <label htmlFor="irlName" className="block text-sm font-medium text-cyan-300 mb-1">IRL Name</label>
+                        <input id="irlName" name="irlName" maxLength={100} onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-cyan-300 mb-1">IRL Age</label>
-                        <input name="irlAge" type="number" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
+                        <label htmlFor="irlAge" className="block text-sm font-medium text-cyan-300 mb-1">IRL Age</label>
+                        <input id="irlAge" name="irlAge" type="number" min="1" max="120" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-cyan-300 mb-1">Character Name</label>
-                        <input name="characterName" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
+                        <label htmlFor="characterName" className="block text-sm font-medium text-cyan-300 mb-1">Character Name</label>
+                        <input id="characterName" name="characterName" maxLength={100} value={formData.characterName || ''} onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-cyan-300 mb-1">Character Age</label>
-                        <input name="characterAge" type="number" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
+                        <label htmlFor="characterAge" className="block text-sm font-medium text-cyan-300 mb-1">Character Age</label>
+                        <input id="characterAge" name="characterAge" value={formData.characterAge || ''} type="number" min="1" max="120" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
                     </div>
                 </div>
 
                 {/* Backstory with inline AI analysis */}
                 <div className="relative">
-                    <label className="block text-sm font-medium text-cyan-300 mb-1">Character Backstory (Min 200 words)</label>
-                    <textarea name="backstory" rows="8" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 resize-none placeholder-slate-500" required />
-                    <AIQualityHUD inputText={formData.backstory || ''} onAnalysisComplete={handleAnalysisComplete} />
+                    <label htmlFor="backstory" className="block text-sm font-medium text-cyan-300 mb-1">Character Backstory (Min 200 words)</label>
+                    <textarea id="backstory" name="backstory" maxLength={12000} value={formData.backstory || ""} rows="8" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 resize-none placeholder-slate-500" required />
+                    <AIQualityHUD inputText={formData.backstory || ''} />
                 </div>
 
                 <div>
-                    <label className="block text-sm font-medium text-cyan-300 mb-1">Where did you find us?</label>
-                    <input name="foundUs" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
+                    <label htmlFor="foundUs" className="block text-sm font-medium text-cyan-300 mb-1">Where did you find us?</label>
+                    <input id="foundUs" name="foundUs" value={formData.foundUs || ""} maxLength={500} onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 placeholder-slate-500" required />
                 </div>
 
                 <div>
-                    <label className="block text-sm font-medium text-cyan-300 mb-1">Previous RP Experience</label>
-                    <textarea name="experience" rows="3" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 resize-none placeholder-slate-500" required />
+                    <label htmlFor="experience" className="block text-sm font-medium text-cyan-300 mb-1">Previous RP Experience</label>
+                    <textarea id="experience" name="experience" value={formData.experience || ""} maxLength={4000} rows="3" onChange={handleChange} className="w-full bg-slate-900 text-white border border-slate-700 p-3 rounded-lg focus:outline-none focus:border-cyan-500 caret-cyan-500 relative z-10 resize-none placeholder-slate-500" required />
                 </div>
 
-                {/* Smart Submit Button */}
+                <AIQualityHUD inputText={formData.experience || ''} />
                 <button
                     type="submit"
-                    disabled={isSubmitDisabled() || loading}
-                    className={`w-full py-3 px-6 rounded-lg font-medium text-white transition-all flex items-center justify-center gap-2 ${isSubmitDisabled() || loading ? 'bg-slate-700 cursor-not-allowed opacity-50' : 'bg-cyan-600 hover:opacity-90'
+                    disabled={success || loading}
+                    className={`w-full py-3 px-6 rounded-lg font-medium text-white transition-all flex items-center justify-center gap-2 ${success || loading ? 'bg-slate-700 cursor-not-allowed opacity-50' : 'bg-cyan-600 hover:opacity-90'
                         }`}
                 >
                     {loading ? (
                         <><Loader2 className="w-4 h-4 animate-spin" /> Submitting...</>
-                    ) : isAnalyzing ? (
-                        <><span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span> Scanning...</>
-                    ) : isSubmitDisabled() ? (
-                        <><ShieldAlert className="w-4 h-4" /> Complete Validation</>
                     ) : (
                         <><Sparkles className="w-4 h-4" /> Submit Application</>
                     )}
@@ -212,8 +145,10 @@ const ApplicationPage = ({ user, setPage }) => {
     const [loadingStatus, setLoadingStatus] = useState(true);
     const [userAppStatus, setUserAppStatus] = useState(null);
 
+    const [statusError, setStatusError] = useState(false);
+    const [retry, setRetry] = useState(0);
     const isWhitelisted = user?.isWhitelisted || (Array.isArray(user?.roles) && user?.roles?.includes(import.meta.env.VITE_WHITELISTED_ROLE_ID || "1322674155107127458")) || user?.isAdmin || user?.isStaff;
-    const isAdmin = user && (user.isAdmin || user.id === "444043711094194200");
+    const isAdmin = Boolean(user?.isAdmin);
     const isStaff = user && (user.isStaff || user.isAdmin);
 
     // Check if user has PD or EMS role to disable the buttons
@@ -226,34 +161,26 @@ const ApplicationPage = ({ user, setPage }) => {
     const isFormOpen = (name) => statuses[name]?.is_open || isAdmin;
 
     useEffect(() => {
-        const fetchStatus = async () => {
-            if (!user) return;
-            setLoadingStatus(true);
-            try {
-                // Fetch global settings
-                const response = await fetch(`${import.meta.env.VITE_API_URL}/api/forms/all-status`, {
-                    headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
-                });
-                if (response.ok) {
-                    setStatuses(await response.json());
-                }
-
-                // Fetch user specific whitelist status
-                const wlRes = await fetch(`${import.meta.env.VITE_API_URL}/api/forms/status/whitelist`, {
-                    headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
-                });
-                if (wlRes.ok) {
-                    const wlData = await wlRes.json();
-                    setUserAppStatus(wlData.status);
-                }
-            } catch (e) {
-                console.error("Failed to fetch form status:", e);
-            } finally {
-                setLoadingStatus(false);
-            }
+        const controller = new AbortController();
+        setLoadingStatus(true);
+        setStatusError(false);
+        const load = async path => {
+            const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/forms/' + path, {
+                headers: { Authorization: 'Bearer ' + getAuthToken() },
+                signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)])
+            });
+            if (!res.ok) throw new Error();
+            return res.json();
         };
-        fetchStatus();
-    }, [user]);
+        Promise.all([load('all-status'), load('status/whitelist')]).then(([current, own]) => {
+            if (!controller.signal.aborted) {
+                setStatuses(current);
+                setUserAppStatus(own.status);
+            }
+        }).catch(() => { if (!controller.signal.aborted) setStatusError(true); })
+            .finally(() => { if (!controller.signal.aborted) setLoadingStatus(false); });
+        return () => controller.abort();
+    }, [user?.id, retry]);
 
     // Logic for Whitelist flow
     const handleWhitelistClick = () => {
@@ -303,7 +230,7 @@ const ApplicationPage = ({ user, setPage }) => {
             color: 'text-blue-500',
             borderColor: 'border-blue-500/50',
             desc: isFormOpen('pd') ? 'Apply to join the LSPD. Requires Whitelisted status.' : 'Applications are currently closed.',
-            action: () => { if (canApplyJobs && !hasDeptRoles && isFormOpen('pd')) { setSelectedDept('pd'); setPageType('department'); } },
+            action: () => { if (canApplyJobs && (isAdmin || !hasDeptRoles) && isFormOpen('pd')) { setSelectedDept('pd'); setPageType('department'); } },
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('pd') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for LSPD'),
             disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('pd') || !canApplyJobs
@@ -315,7 +242,7 @@ const ApplicationPage = ({ user, setPage }) => {
             color: 'text-red-500',
             borderColor: 'border-red-500/50',
             desc: isFormOpen('ems') ? 'Apply to join the EMS team. Requires Whitelisted status.' : 'Applications are currently closed.',
-            action: () => { if (canApplyJobs && !hasDeptRoles && isFormOpen('ems')) { setSelectedDept('ems'); setPageType('department'); } },
+            action: () => { if (canApplyJobs && (isAdmin || !hasDeptRoles) && isFormOpen('ems')) { setSelectedDept('ems'); setPageType('department'); } },
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('ems') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for EMS'),
             disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('ems') || !canApplyJobs
@@ -326,7 +253,7 @@ const ApplicationPage = ({ user, setPage }) => {
             icon: UserCog,
             color: 'text-purple-500',
             borderColor: 'border-purple-500/50',
-            desc: isFormOpen('staff') ? 'Apply to become a building block of Kaizen City by LSReborn. Requires Whitelisted status.' : 'Applications are currently closed.',
+            desc: isFormOpen('staff') ? 'Apply to become a building block of LSReborn. Requires Whitelisted status.' : 'Applications are currently closed.',
             action: () => { if (canApplyJobs && isFormOpen('staff')) { setSelectedDept('staff'); setPageType('department'); } },
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('staff') ? 'Closed' : 'Apply for Staff',
@@ -338,6 +265,11 @@ const ApplicationPage = ({ user, setPage }) => {
     if (loadingStatus) {
         return <div className="text-center text-cyan-400 pt-20 animate-pulse">Loading Application Status...</div>;
     }
+
+    if (statusError) return <Card className="max-w-lg mx-auto text-center space-y-5">
+        <p role="alert" className="text-slate-200">Application status is temporarily unavailable. If your session expired, sign in again.</p>
+        <AnimatedButton onClick={() => setRetry(n => n + 1)}>Retry</AnimatedButton>
+    </Card>;
 
     // 1. Department Form Routing
     if (pageType === 'department') {

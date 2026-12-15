@@ -1,36 +1,30 @@
-const jwt = require('jsonwebtoken');
+const { sessions } = require('../auth/sessions');
 
-const isAuthenticated = (req, res, next) => {
-    let token = null;
+function bearer(req) {
+    return /^Bearer ([\w-]{43})$/i.exec(req.get('Authorization') || '')?.[1];
+}
 
-    // 1. Check Authorization Header (Bearer TOKEN)
-    const authHeader = req.headers['authorization'] || req.headers['Authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.split(' ')[1];
-    }
+// The rate limiter only needs a verified account key, never a Discord lookup.
+function sessionUserId(req) {
+    return sessions.userId(bearer(req));
+}
 
-    // 2. Fallback to HTTP-only Cookie
-    if ((!token || token === 'null' || token === 'undefined') && req.cookies && req.cookies.token) {
-        token = req.cookies.token;
-    }
-
-    // Clean up quotes or whitespace if present
-    if (token) {
-        token = token.trim().replace(/^["']|["']$/g, '');
-    }
-
-    if (!token || token === 'null' || token === 'undefined') {
-        return res.status(401).json({ message: 'Not authenticated: No token provided' });
-    }
-
+async function identifySession(req, res, next) {
+    res.set('Cache-Control', 'private, no-store');
     try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || '943BAB4844654');
-        req.user = decoded.user || decoded; // Add user payload to request object
-        next();
-    } catch (err) {
-        console.error("[AUTH] JWT Verification Error:", err.message);
-        return res.status(401).json({ message: 'Not authenticated: Invalid token' });
+        req.user = await sessions.userFor(bearer(req));
+    } catch {
+        return res.status(503).json({ message: 'Discord verification is temporarily unavailable. Please retry.' });
     }
-};
+    if (!req.user) return res.status(401).json({ message: 'Please sign in with Discord again.' });
+    next();
+}
 
-module.exports = { isAuthenticated };
+function isAuthenticated(req, res, next) {
+    return identifySession(req, res, () => {
+        if (!req.user.inGuild) return res.status(403).json({ message: 'Join the LSReborn Discord server first.' });
+        next();
+    });
+}
+
+module.exports = { isAuthenticated, identifySession, bearer, sessionUserId };

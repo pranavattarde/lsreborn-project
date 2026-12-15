@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import ReactDOM from 'react-dom';
+import { getAuthToken } from '../auth';
+import React, { useState, useEffect, useCallback } from 'react';
+import DialogPortal from '../components/DialogPortal';
 import { Tv, Radio, Play, RefreshCw, ExternalLink, X, Search, Sparkles, Video, Plus, Trash2, Pin, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import AnimatedButton from '../components/AnimatedButton';
 
-const getAuthToken = () => localStorage.getItem('authToken') || localStorage.getItem('token') || '';
 
+const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 const LifeAtLSR = ({ user }) => {
     const [streams, setStreams] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -18,42 +19,40 @@ const LifeAtLSR = ({ user }) => {
     const [pinSubmitting, setPinSubmitting] = useState(false);
     const [pinMessage, setPinMessage] = useState(null);
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'https://lsreborn-backend.onrender.com';
-    const isStaffOrAdmin = user && (user.isAdmin || user.isStaff || user.id === "444043711094194200");
+    const isAdmin = Boolean(user?.isAdmin);
+    const [feedError, setFeedError] = useState('');
+    const liveCount = streams.filter(stream => stream.isLive).length;
 
-    // Lock body scroll when modal is active
-    useEffect(() => {
-        if (activeStream || isPinModalOpen) {
-            document.body.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = 'unset';
+
+    const closePin = () => {
+        if (!pinSubmitting) {
+            setIsPinModalOpen(false);
+            setPinMessage(null);
         }
-        return () => {
-            document.body.style.overflow = 'unset';
-        };
-    }, [activeStream, isPinModalOpen]);
+    };
 
-    const fetchLiveStreams = async () => {
+    const fetchLiveStreams = useCallback(async () => {
         setLoading(true);
         try {
             const res = await fetch(`${apiUrl}/api/streams?t=${Date.now()}`);
-            if (res.ok) {
-                const data = await res.json();
-                setStreams(Array.isArray(data.streams) ? data.streams : []);
-                setLastUpdated(new Date().toLocaleTimeString());
-            }
-        } catch (err) {
-            console.error("Error fetching live streams:", err);
+            if (!res.ok) throw new Error();
+            const data = await res.json();
+            setFeedError(data.discoveryUnavailable ? 'Live discovery is temporarily unavailable.' :
+                data.pinsUnavailable ? 'Pinned videos are temporarily unavailable.' : '');
+            setStreams(Array.isArray(data.streams) ? data.streams : []);
+            setLastUpdated(new Date().toLocaleTimeString());
+        } catch {
+            setFeedError('Could not refresh the feed. Please retry.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
         fetchLiveStreams();
         const interval = setInterval(fetchLiveStreams, 30000);
         return () => clearInterval(interval);
-    }, []);
+    }, [fetchLiveStreams]);
 
     const handlePinSubmit = async (e) => {
         e.preventDefault();
@@ -65,28 +64,23 @@ const LifeAtLSR = ({ user }) => {
         try {
             const token = getAuthToken();
             const res = await fetch(`${apiUrl}/api/streams/pin`, {
-                method: 'POST',
+                method: 'POST', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
-                credentials: 'include',
                 body: JSON.stringify({ video_url: pinUrl.trim() })
             });
 
             const data = await res.json();
             if (res.ok) {
-                setPinMessage({ type: 'success', text: 'Live stream pinned successfully!' });
                 setPinUrl('');
-                setTimeout(() => {
-                    setIsPinModalOpen(false);
-                    setPinMessage(null);
-                }, 1200);
+                setIsPinModalOpen(false);
                 fetchLiveStreams();
             } else {
                 setPinMessage({ type: 'error', text: data.message || 'Failed to pin stream.' });
             }
-        } catch (err) {
+        } catch {
             setPinMessage({ type: 'error', text: 'Server connection error.' });
         } finally {
             setPinSubmitting(false);
@@ -98,17 +92,15 @@ const LifeAtLSR = ({ user }) => {
         try {
             const token = getAuthToken();
             const res = await fetch(`${apiUrl}/api/streams/pin/${videoId}`, {
-                method: 'DELETE',
+                method: 'DELETE', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Authorization': `Bearer ${token}`
                 },
-                credentials: 'include'
             });
-            if (res.ok) {
-                fetchLiveStreams();
-            }
-        } catch (err) {
-            console.error("Error unpinning stream:", err);
+            if (!res.ok) throw new Error();
+            fetchLiveStreams();
+        } catch {
+            setFeedError('Could not remove that pin. Please retry.');
         }
     };
 
@@ -146,7 +138,7 @@ const LifeAtLSR = ({ user }) => {
                     <div className="pt-2 flex flex-wrap items-center gap-3 text-xs">
                         <div className="flex items-center gap-2 bg-gray-900/90 px-3.5 py-1.5 rounded-xl border border-gray-800 text-gray-200">
                             <Radio size={15} className="text-red-400 animate-pulse" />
-                            <span>Currently Live: <strong className="text-white">{streams.length} {streams.length === 1 ? 'Streamer' : 'Streamers'}</strong></span>
+                            <span>Currently Live: <strong className="text-white">{liveCount} {liveCount === 1 ? 'Streamer' : 'Streamers'}</strong></span>
                         </div>
                         {lastUpdated && (
                             <div className="flex items-center gap-1.5 text-gray-400 text-[11px] pl-1">
@@ -172,13 +164,13 @@ const LifeAtLSR = ({ user }) => {
                 </div>
 
                 <div className="flex items-center gap-3 w-full sm:w-auto">
-                    {isStaffOrAdmin && (
+                    {isAdmin && (
                         <AnimatedButton
                             onClick={() => setIsPinModalOpen(true)}
                             className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 text-xs font-bold px-4 py-2.5 flex items-center gap-2 shadow-lg shadow-cyan-500/20"
                         >
                             <Plus size={15} />
-                            <span>Pin YouTube Live Stream</span>
+                            <span>Pin YouTube Video</span>
                         </AnimatedButton>
                     )}
 
@@ -194,6 +186,7 @@ const LifeAtLSR = ({ user }) => {
                 </div>
             </div>
 
+            {feedError && <p role="status" className="text-sm text-amber-300">{feedError}</p>}
             {/* Live Streams Cards Grid */}
             {loading && streams.length === 0 ? (
                 <div className="text-center py-20 text-gray-400 space-y-4">
@@ -203,11 +196,11 @@ const LifeAtLSR = ({ user }) => {
             ) : filteredStreams.length === 0 ? (
                 <div className="relative overflow-hidden rounded-2xl bg-gray-900/50 border border-gray-800 backdrop-blur-xl p-12 text-center shadow-2xl space-y-4">
                     <Tv className="w-16 h-16 text-gray-600 mx-auto animate-pulse" />
-                    <h3 className="text-xl font-bold text-white">No Streamers Currently Live</h3>
+                    <h3 className="text-xl font-bold text-white">No videos to display</h3>
                     <p className="text-xs text-gray-400 max-w-md mx-auto leading-relaxed">
                         {searchTerm 
                             ? `No live streams found matching "${searchTerm}".` 
-                            : 'There are no community members broadcasting live at this moment. Streamers include hashtag #lsreborn or #lsr in your YouTube live stream title to appear here automatically!'
+                            : 'Use #lsreborn or #lsr in your YouTube live stream title for discovery.'
                         }
                     </p>
                     <button
@@ -241,17 +234,17 @@ const LifeAtLSR = ({ user }) => {
                                         src={stream.thumbnail}
                                         alt={stream.title}
                                         className="relative z-10 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                        onError={(e) => { e.target.src = `https://i.ytimg.com/vi/${stream.id}/hqdefault.jpg`; }}
+                                        onError={(e) => { e.target.style.display = "none"; }}
                                     />
 
                                     {/* Pulsing LIVE Badge */}
                                     <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 bg-red-600/95 text-white px-2.5 py-1 rounded-md text-[11px] font-extrabold uppercase tracking-wider shadow-lg shadow-red-600/30">
                                         <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                                        <span>LIVE</span>
+                                        <span>{stream.isLive ? 'LIVE' : 'PINNED'}</span>
                                     </div>
 
-                                    {/* Staff Unpin Option if Staff */}
-                                    {isStaffOrAdmin && (
+                                    {/* Manually pinned videos only */}
+                                    {isAdmin && stream.pinned && (
                                         <button
                                             onClick={(e) => handleUnpin(e, stream.id)}
                                             className="absolute top-3 right-3 z-30 p-1.5 bg-gray-950/80 hover:bg-rose-600 text-gray-400 hover:text-white rounded-lg transition-colors border border-gray-700"
@@ -299,9 +292,9 @@ const LifeAtLSR = ({ user }) => {
 
                             {/* Action Button */}
                             <div className="p-4 pt-0">
-                                <button className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
+                                <button aria-label={'Watch ' + stream.title} className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
                                     <Video size={14} />
-                                    <span>Watch Live Stream</span>
+                                    <span>{stream.isLive ? 'Watch Live Stream' : 'Watch Pinned Video'}</span>
                                 </button>
                             </div>
                         </div>
@@ -310,10 +303,10 @@ const LifeAtLSR = ({ user }) => {
             )}
 
             {/* REACT PORTAL: Admin Pin Live Stream Modal */}
-            {isPinModalOpen && ReactDOM.createPortal(
+            {isPinModalOpen && <DialogPortal label="Pin YouTube video" onClose={closePin}>
                 <div 
                     className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in"
-                    onClick={() => setIsPinModalOpen(false)}
+                    onClick={closePin}
                 >
                     <div 
                         className="bg-gray-900 border border-cyan-500/40 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 relative z-[1000000]"
@@ -322,9 +315,9 @@ const LifeAtLSR = ({ user }) => {
                         <div className="flex items-center justify-between border-b border-gray-800 pb-3">
                             <h3 className="text-lg font-bold text-white flex items-center gap-2">
                                 <Pin className="text-cyan-400" size={20} />
-                                Pin YouTube Live Stream
+                                Pin YouTube Video
                             </h3>
-                            <button onClick={() => setIsPinModalOpen(false)} className="text-gray-400 hover:text-white">
+                            <button aria-label="Close pin form" onClick={closePin} className="text-gray-400 hover:text-white">
                                 <X size={18} />
                             </button>
                         </div>
@@ -347,19 +340,19 @@ const LifeAtLSR = ({ user }) => {
                                     type="text"
                                     required
                                     placeholder="https://www.youtube.com/watch?v=..."
-                                    value={pinUrl}
+                                    disabled={pinSubmitting} maxLength={1500} value={pinUrl}
                                     onChange={(e) => setPinUrl(e.target.value)}
                                     className="w-full bg-gray-950 border border-gray-800 rounded-xl p-3 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500/60"
                                 />
                                 <p className="text-[11px] text-gray-500 mt-1">
-                                    Paste any active YouTube Live Stream link to immediately display it on the Life at LSR feed.
+                                    Paste a public YouTube link. Pinned videos stay visible until removed.
                                 </p>
                             </div>
 
                             <div className="flex items-center justify-end gap-3 pt-2">
                                 <button
                                     type="button"
-                                    onClick={() => setIsPinModalOpen(false)}
+                                    onClick={closePin}
                                     className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-semibold rounded-xl"
                                 >
                                     Cancel
@@ -374,12 +367,11 @@ const LifeAtLSR = ({ user }) => {
                             </div>
                         </form>
                     </div>
-                </div>,
-                document.body
-            )}
+                </div>
+            </DialogPortal>}
 
             {/* REACT PORTAL: Live Stream Player Modal */}
-            {activeStream && ReactDOM.createPortal(
+            {activeStream && <DialogPortal label={activeStream.title} onClose={() => setActiveStream(null)}>
                 <div 
                     className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-6 bg-black/90 backdrop-blur-md animate-fade-in"
                     onClick={() => setActiveStream(null)}
@@ -394,7 +386,7 @@ const LifeAtLSR = ({ user }) => {
                                 <div className="flex items-center gap-2">
                                     <span className="flex items-center gap-1.5 bg-red-600 text-white px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider">
                                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
-                                        LIVE
+                                        {activeStream.isLive ? 'LIVE' : 'PINNED'}
                                     </span>
                                 </div>
                                 <h2 className="text-base sm:text-lg font-bold text-white line-clamp-1">
@@ -402,7 +394,7 @@ const LifeAtLSR = ({ user }) => {
                                 </h2>
                             </div>
                             <button
-                                onClick={() => setActiveStream(null)}
+                                aria-label="Close video" onClick={() => setActiveStream(null)}
                                 className="p-1.5 rounded-xl bg-gray-800 text-gray-400 hover:text-white transition-colors"
                             >
                                 <X size={20} />
@@ -437,7 +429,7 @@ const LifeAtLSR = ({ user }) => {
                                 )}
                                 <div>
                                     <h4 className="text-sm font-bold text-white">{activeStream.channelTitle}</h4>
-                                    <p className="text-xs text-gray-400">Broadcasting live on YouTube</p>
+                                    <p className="text-xs text-gray-400">{activeStream.isLive ? 'Broadcasting live on YouTube' : 'Pinned by LSReborn staff'}</p>
                                 </div>
                             </div>
 
@@ -449,9 +441,8 @@ const LifeAtLSR = ({ user }) => {
                             </a>
                         </div>
                     </div>
-                </div>,
-                document.body
-            )}
+                </div>
+            </DialogPortal>}
         </div>
     );
 };

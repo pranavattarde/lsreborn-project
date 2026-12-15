@@ -80,12 +80,6 @@ const NewsCard = ({ title, date, content, image }) => {
 };
 
 const NewsPage = () => {
-    // Using the generated image path (assuming it's served correctly or imported)
-    // For now, I'll use a placeholder URL that represents the generated image concept if local file serving isn't set up, 
-    // but since I generated it, I should use the artifact path if I could, but webapp can't access local artifacts directly usually.
-    // I will use a reliable placeholder for the demo that matches the description.
-    const techNewsImage = "https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=2070&auto=format&fit=crop";
-
     const newsData = [
         {
             title: "Major Server Update v2.5: The KLSR Winter Update",

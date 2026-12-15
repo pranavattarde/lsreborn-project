@@ -1,3 +1,4 @@
+import { getAuthToken } from '../auth';
 import React, { useState, useEffect, useRef } from 'react';
 import { Terminal, Send, RotateCcw, Lock, Trophy, Loader2, AlertCircle, User, Bot, Radio, RefreshCw } from 'lucide-react';
 
@@ -19,7 +20,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
     const [isComplete, setIsComplete] = useState(false);
     const [grade, setGrade] = useState(null);
     const [error, setError] = useState(null);
-    const [scenarioName, setScenarioName] = useState('');
+    const [, setScenarioName] = useState('');
     const [attemptCount, setAttemptCount] = useState(0);
     const [bypassed, setBypassed] = useState(false);
 
@@ -70,14 +71,14 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
         const apiUrl = `${import.meta.env.VITE_API_URL}/api/holosim/start`;
         console.log(`[HoloSim] Starting simulation (attempt ${newAttemptCount}/${MAX_ATTEMPTS})...`);
         console.log('[HoloSim] API URL:', apiUrl);
-        console.log('[HoloSim] Auth Token:', localStorage.getItem('authToken') ? 'Present' : 'MISSING!');
+        console.log('[HoloSim] Auth Token:', getAuthToken() ? 'Present' : 'MISSING!');
 
         try {
             const response = await fetch(apiUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ scenarioType })
             });
@@ -134,7 +135,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ message: userMessage })
             });
@@ -176,7 +177,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
             await fetch(`${import.meta.env.VITE_API_URL}/api/holosim/reset`, {
                 method: 'POST',
                 headers: {
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 }
             });
         } catch (err) {

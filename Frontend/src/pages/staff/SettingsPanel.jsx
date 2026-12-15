@@ -1,45 +1,49 @@
 import React, { useState, useEffect } from 'react';
 import Card from '../../components/Card';
-import AnimatedButton from '../../components/AnimatedButton';
+import { getAuthToken } from '../../auth';
 
-const SettingsPanel = ({ user }) => {
+const SettingsPanel = () => {
     const [settings, setSettings] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
     const [message, setMessage] = useState('');
+    const [saving, setSaving] = useState(false);
 
     useEffect(() => {
         fetchSettings();
     }, []);
 
     const fetchSettings = async () => {
+        setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings?t=${Date.now()}`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings?t=${Date.now()}`, {
+                headers: { 'Authorization': `Bearer ${getAuthToken()}` }
             });
-            if (res.ok) {
-                setSettings(await res.json());
-            }
-        } catch (e) {
-            console.error("Failed to fetch settings:", e);
+            if (!res.ok) throw new Error();
+            setSettings(await res.json());
+        } catch {
+            setSettings([]);
+            setMessage('Settings unavailable. Please refresh.');
         } finally {
             setIsLoading(false);
+            setSaving(false);
         }
     };
 
     const handleToggle = async (formName, currentStatus) => {
+        setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings/toggle`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ formName, isOpen: !currentStatus ? 1 : 0 })
             });
             const data = await res.json();
             if (res.ok) {
                 setMessage(data.message);
-                fetchSettings(); // Refresh UI
+                await fetchSettings();
             } else {
                 setMessage("Failed: " + data.message);
             }
@@ -47,25 +51,30 @@ const SettingsPanel = ({ user }) => {
             console.error(e);
             setMessage("Error toggling form.");
         }
-        setTimeout(() => setMessage(''), 3000);
+        setSaving(false);
     };
 
     const handleSwitchType = async (type) => {
+        setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/management/settings/whitelist/switch`, {
+            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('authToken')}`
+                    'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ type })
             });
             if (res.ok) {
                 setMessage(`Whitelist switched to ${type.toUpperCase()}`);
-                fetchSettings();
+                await fetchSettings();
+            } else {
+                setMessage("Unable to switch whitelist mode.");
             }
-        } catch (e) { console.error(e); }
-        setTimeout(() => setMessage(''), 3000);
+        } catch {
+            setMessage('Unable to switch whitelist mode.');
+        }
+        setSaving(false);
     };
 
     if (isLoading) return <div className="text-center text-cyan-400">Loading Settings...</div>;
@@ -91,12 +100,12 @@ const SettingsPanel = ({ user }) => {
                                 <div className="flex items-center gap-4">
                                     {setting.form_name === 'whitelist' && (
                                         <div className="flex bg-gray-900 rounded p-1 mr-4">
-                                            <button onClick={() => handleSwitchType('quiz')} className={`px-3 py-1 rounded text-sm ${setting.type === 'quiz' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:text-white'}`}>Quiz</button>
-                                            <button onClick={() => handleSwitchType('form')} className={`px-3 py-1 rounded text-sm ${setting.type === 'form' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:text-white'}`}>Form</button>
+                                            <button disabled={saving} onClick={() => handleSwitchType('quiz')} className={`px-3 py-1 rounded text-sm ${setting.type === 'quiz' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:text-white'}`}>Quiz</button>
+                                            <button disabled={saving} onClick={() => handleSwitchType('form')} className={`px-3 py-1 rounded text-sm ${setting.type === 'form' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:text-white'}`}>Form</button>
                                         </div>
                                     )}
 
-                                    <button
+                                    <button disabled={saving}
                                         onClick={() => handleToggle(setting.form_name, setting.is_open)}
                                         className={`px-4 py-2 rounded font-bold transition-colors ${setting.is_open ? 'bg-red-500/20 text-red-400 hover:bg-red-500/40' : 'bg-green-500/20 text-green-400 hover:bg-green-500/40'}`}
                                     >

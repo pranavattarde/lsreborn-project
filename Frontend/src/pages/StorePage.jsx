@@ -1,84 +1,44 @@
-import React, { useState, useEffect } from 'react';
-import ReactDOM from 'react-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import DialogPortal from '../components/DialogPortal';
 import { ShoppingBag, Search, Tag, Coins, Info, Sparkles, CheckCircle2, X, ExternalLink, HelpCircle, RefreshCw, MessageSquare, IndianRupee } from 'lucide-react';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 
-const CATEGORIES = ['All', 'Vehicles', 'VIP Perks', 'Currency', 'Businesses', 'Weapons & Gear', 'Custom Perks'];
+const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const CATEGORIES = ['All', 'Vehicles', 'VIP Perks', 'Currency', 'Businesses', 'Weapons & Gear', 'Custom Perks', 'General'];
 
 const StorePage = () => {
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedCategory, setSelectedCategory] = useState('All');
     const [selectedItem, setSelectedItem] = useState(null);
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'https://lsreborn-backend.onrender.com';
     const discordInvite = import.meta.env.VITE_DISCORD_INVITE || 'https://discord.gg/5C8xvCC66x';
 
-    // Disable background page scrolling when modal is open
-    useEffect(() => {
-        if (selectedItem) {
-            document.body.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = 'unset';
-        }
-        return () => {
-            document.body.style.overflow = 'unset';
-        };
-    }, [selectedItem]);
 
-    const fetchItems = async () => {
+    const fetchItems = useCallback(async () => {
         setLoading(true);
         try {
             const res = await fetch(`${apiUrl}/api/catalog?t=${Date.now()}`);
-            if (res.ok) {
-                const data = await res.json();
-                setItems(Array.isArray(data) ? data : []);
-            }
-        } catch (err) {
-            console.error("Error fetching store catalogue:", err);
+            if (!res.ok) throw new Error();
+            const data = await res.json();
+            if (!Array.isArray(data)) throw new Error();
+            setItems(data);
+            setError(false);
+        } catch {
+            setError(true);
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
         fetchItems();
-    }, []);
+    }, [fetchItems]);
 
-    // Fallback starter items if database is empty
-    const displayItems = items.length > 0 ? items : [
-        {
-            id: 'default-1',
-            name: 'VIP Bronze Perk Package (30 Days)',
-            category: 'VIP Perks',
-            price_coins: 500,
-            currency: 'LSR_COINS',
-            image_url: 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png',
-            description: 'Includes priority queue access (Rookie tier), custom Discord role, 2x daily paycheck multiplier, and exclusive VIP garage spawn.'
-        },
-        {
-            id: 'default-2',
-            name: 'Custom Import Vehicle Slot',
-            category: 'Vehicles',
-            price_coins: 1500,
-            currency: 'LSR_COINS',
-            image_url: 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png',
-            description: 'Custom personal import car slot with custom plate, 1-of-1 handling tuning, and custom garage storage in Los Santos.'
-        },
-        {
-            id: 'default-3',
-            name: 'Kaizen City Player Business License',
-            category: 'Businesses',
-            price_coins: 3000,
-            currency: 'INR',
-            image_url: 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png',
-            description: 'Official registration license to establish a player-owned business (nightclub, mechanic shop, food store) with custom blip and management menu.'
-        }
-    ];
-
-    const filteredItems = displayItems.filter(item => {
+    const filteredItems = items.filter(item => {
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                               (item.description && item.description.toLowerCase().includes(searchTerm.toLowerCase()));
         const matchesCat = selectedCategory === 'All' || item.category === selectedCategory;
@@ -98,7 +58,7 @@ const StorePage = () => {
                 <div className="relative z-10 max-w-2xl space-y-3">
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-semibold uppercase tracking-wider">
                         <Sparkles size={13} />
-                        Kaizen City Marketplace
+                        LSReborn Marketplace
                     </div>
                     <h1 className="text-xl sm:text-2xl md:text-3xl lg:text-4xl font-extrabold tracking-tight text-white leading-tight">
                         Official Server <span className="bg-gradient-to-r from-cyan-400 via-blue-400 to-indigo-500 bg-clip-text text-transparent">Catalogue</span>
@@ -123,7 +83,7 @@ const StorePage = () => {
                         </div>
                         <div className="flex items-center gap-1.5 bg-gray-900/90 px-3 py-1 rounded-xl border border-gray-800 text-gray-300">
                             <CheckCircle2 size={14} className="text-cyan-400" />
-                            <span>Instant In-Game Delivery</span>
+                            <span>Order through Discord</span>
                         </div>
                     </div>
                 </div>
@@ -167,7 +127,12 @@ const StorePage = () => {
             {loading ? (
                 <div className="text-center py-16 text-gray-400 space-y-3">
                     <div className="animate-spin w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full mx-auto" />
-                    <p className="text-xs font-medium">Loading Kaizen City Catalogue...</p>
+                    <p className="text-xs font-medium">Loading LSReborn Catalogue...</p>
+                </div>
+            ) : error ? (
+                <div role="alert" className="text-center py-16 text-amber-300 space-y-3">
+                    <p>The catalogue is temporarily unavailable.</p>
+                    <button onClick={fetchItems} className="text-cyan-300 underline">Retry</button>
                 </div>
             ) : filteredItems.length === 0 ? (
                 <div className="relative overflow-hidden rounded-2xl bg-gray-900/60 border border-cyan-500/20 backdrop-blur-xl p-10 text-center shadow-2xl space-y-5">
@@ -182,7 +147,7 @@ const StorePage = () => {
                         <p className="text-xs text-gray-400 leading-relaxed">
                             {searchTerm || selectedCategory !== 'All' 
                                 ? `No items in category "${selectedCategory}" matched your search term "${searchTerm}".`
-                                : 'The Kaizen City staff team is currently configuring new import vehicles, VIP perks, and business items.'
+                                : 'Staff have not published any items yet.'
                             }
                         </p>
                     </div>
@@ -235,7 +200,7 @@ const StorePage = () => {
                                         src={item.image_url}
                                         alt={item.name}
                                         className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl transition-transform duration-500 group-hover:scale-105"
-                                        onError={(e) => { e.target.src = 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png'; }}
+                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
                                     />
 
                                     {/* Category Pill */}
@@ -277,7 +242,7 @@ const StorePage = () => {
 
                             {/* Card Footer Button */}
                             <div className="p-4 pt-0">
-                                <button className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
+                                <button aria-label={'View details for ' + item.name} className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
                                     <span>View Details</span>
                                     <Sparkles size={13} />
                                 </button>
@@ -288,7 +253,7 @@ const StorePage = () => {
             )}
 
             {/* REACT PORTAL: Interactive Item Detail Modal Rendered Directly to document.body */}
-            {selectedItem && ReactDOM.createPortal(
+            {selectedItem && <DialogPortal label={selectedItem.name} onClose={() => setSelectedItem(null)}>
                 <div 
                     className="fixed inset-0 z-[999999] flex items-center justify-center p-4 sm:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
                     onClick={() => setSelectedItem(null)}
@@ -309,7 +274,7 @@ const StorePage = () => {
                                 </h2>
                             </div>
                             <button
-                                onClick={() => setSelectedItem(null)}
+                                aria-label="Close item details" onClick={() => setSelectedItem(null)}
                                 className="p-1.5 rounded-xl bg-gray-800 text-gray-400 hover:text-white transition-colors"
                             >
                                 <X size={18} />
@@ -328,7 +293,7 @@ const StorePage = () => {
                                 src={selectedItem.image_url}
                                 alt={selectedItem.name}
                                 className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl"
-                                onError={(e) => { e.target.src = 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png'; }}
+                                onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
                             />
                             <div className={`absolute bottom-3 right-3 z-20 bg-gray-950/90 backdrop-blur-md px-3.5 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 shadow-xl ${
                                 selectedItem.currency === 'INR' 
@@ -369,16 +334,15 @@ const StorePage = () => {
                             <div className="pt-1">
                                 <a href={discordInvite} target="_blank" rel="noopener noreferrer">
                                     <AnimatedButton className="w-full bg-cyan-600 hover:bg-cyan-500 text-xs font-bold !py-2 flex items-center justify-center gap-2">
-                                        <span>Open Support Ticket on Discord</span>
+                                        <span>Join Discord for Support</span>
                                         <ExternalLink size={13} />
                                     </AnimatedButton>
                                 </a>
                             </div>
                         </div>
                     </div>
-                </div>,
-                document.body
-            )}
+                </div>
+            </DialogPortal>}
         </div>
     );
 };

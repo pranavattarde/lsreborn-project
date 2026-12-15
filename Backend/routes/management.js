@@ -1,169 +1,90 @@
 const router = require('express').Router();
 const db = require('../db');
 const { isAuthenticated } = require('../middleware/auth');
-const fetch = require('node-fetch');
+const { adminOnly, transaction } = require('../operations');
+const { initializeAudit, recordAudit } = require('../audit');
 
-const DISCORD_API_URL = 'https://discord.com/api/v10';
-const ACTIVE_GUILD_ID = process.env.ACTIVE_GUILD_ID || "1322660458888695818";
-const MASTER_ADMIN_ID = "444043711094194200";
+router.initialize = () => initializeAudit(db);
 
-// Middleware for PD High Command (PDLead or Admin)
-const isPDLead = (req, res, next) => {
-    if (req.user.isPDLead || req.user.isAdmin) return next();
-    res.status(403).json({ message: "PD High Command Access Required" });
-};
+const departments = ['pd', 'ems', 'staff'];
+function canManage(user, department) {
+    return user.isAdmin || (department === 'pd' && user.isPDLead) || (department === 'ems' && user.isEMSLead);
+}
 
-// Middleware for EMS High Command (EMSLead or Admin)
-const isEMSLead = (req, res, next) => {
-    if (req.user.isEMSLead || req.user.isAdmin) return next();
-    res.status(403).json({ message: "EMS High Command Access Required" });
-};
+router.use(isAuthenticated);
+router.get('/audit', adminOnly, async (req, res) => {
+    const [rows] = await db.query(`SELECT id, actor_id AS user, action_text AS action, created_at AS timestamp
+        FROM staff_audit ORDER BY id DESC LIMIT 200`);
+    res.json(rows);
+});
 
-// Middleware for Staff (Admin/Staff role, not just Admin)
-const isStaff = (req, res, next) => {
-    if (req.user.isStaff || req.user.isAdmin) return next();
-    res.status(403).json({ message: "Staff Access Required" });
-};
+router.get('/settings', async (req, res) => {
+    const { isStaff, isAdmin, isPDLead, isEMSLead } = req.user;
+    if (!(isStaff || isAdmin || isPDLead || isEMSLead)) {
+        return res.status(403).json({ message: 'Staff or department lead access required.' });
+    }
+    const [rows] = await db.query('SELECT form_name, is_open, type FROM form_settings');
+    res.json(rows);
+});
 
-// Middleware for Admin (Admin Only)
-const isAdmin = async (req, res, next) => {
-    if (req.user.isAdmin) return next();
+async function applyChange(userId, sql, values, action) {
+    return transaction(async conn => {
+        const [result] = await conn.query(sql, values);
+        if (result.affectedRows === 0) return false;
+        await recordAudit(conn, userId, action);
+        return true;
+    });
+}
 
-    // Fallback: Check Discord directly in case JWT is stale
-    try {
-        const response = await fetch(`${DISCORD_API_URL}/guilds/${ACTIVE_GUILD_ID}/members/${req.user.id}`, {
-            headers: { 'Authorization': `Bot ${process.env.ACTIVE_BOT_TOKEN}` }
-        });
+router.post('/settings/toggle', async (req, res) => {
+    const { formName, isOpen } = req.body || {};
+    if (![...departments, 'whitelist'].includes(formName) || ![0, 1, true, false].includes(isOpen)) {
+        return res.status(400).json({ message: 'Invalid form or status.' });
+    }
+    if (!canManage(req.user, formName)) {
+        return res.status(403).json({ message: 'Insufficient permissions to toggle this form.' });
+    }
+    const message = `Form ${formName} status updated to ${isOpen ? 'OPEN' : 'CLOSED'}`;
+    const changed = await applyChange(req.user.id, 'UPDATE form_settings SET is_open = ? WHERE form_name = ?',
+        [Number(isOpen), formName], message);
+    if (!changed) return res.status(404).json({ message: 'Form settings are missing.' });
+    res.json({ success: true, message });
+});
 
-        if (response.ok) {
-            const member = await response.json();
-            const roles = member.roles || [];
-            // Check if user has the Admin role (if env var is set) or is Master Admin
-            const adminRole = process.env.LSR_ADMIN_ROLE_ID;
-            const isRealAdmin = (adminRole && roles.includes(adminRole)) || req.user.id === MASTER_ADMIN_ID;
+router.post('/settings/whitelist/switch', adminOnly, async (req, res) => {
+    const { type } = req.body || {};
+    if (!['quiz', 'form'].includes(type)) return res.status(400).json({ message: 'Invalid type specified.' });
+    const message = `Whitelist type switched to ${type.toUpperCase()}`;
+    const changed = await applyChange(req.user.id, "UPDATE form_settings SET type = ? WHERE form_name = 'whitelist'",
+        [type], message);
+    if (!changed) return res.status(404).json({ message: 'Whitelist settings are missing.' });
+    res.json({ success: true, message });
+});
 
-            if (isRealAdmin) {
-                req.user.isAdmin = true; // Update req.user for subsequent handlers
-                return next();
-            }
+// Table names come exclusively from the fixed list above.
+for (const department of departments) {
+    const permitted = (req, res, next) => canManage(req.user, department)
+        ? next() : res.status(403).json({ message: 'Department access required.' });
+
+    router.get('/' + department, permitted, async (req, res) => {
+        const [rows] = await db.query(`SELECT * FROM ${department}_applications ORDER BY id DESC`);
+        res.json(rows);
+    });
+
+    router.put('/' + department + '/:id', permitted, async (req, res) => {
+        const { id } = req.params;
+        const { status, reason = '' } = req.body || {};
+        if (!/^[1-9]\d{0,9}$/.test(id) || !['approved', 'rejected'].includes(status)
+            || typeof reason !== 'string' || reason.length > 1500) {
+            return res.status(400).json({ message: 'Invalid application ID, decision or review reason.' });
         }
-    } catch (e) {
-        console.error("Admin check fallback failed:", e);
-    }
-
-    res.status(403).json({ message: "Admin Only Access Required" });
-};
-
-
-// Get Forms Status (Staff/Admin can view)
-router.get('/settings', isAuthenticated, isStaff, async (req, res) => {
-    const [rows] = await db.query("SELECT * FROM form_settings");
-    res.json(rows);
-});
-
-// Toggle Form Status (Admin or Department Lead) - WITH LIVE ROLE CHECK FALLBACK
-router.post('/settings/toggle', isAuthenticated, async (req, res) => {
-    const { formName, isOpen } = req.body;
-
-    // Initial permission check from JWT
-    let isAdminFlag = req.user.isAdmin;
-    let isPDLeadFlag = req.user.isPDLead;
-    let isEMSLeadFlag = req.user.isEMSLead;
-
-    let canToggle = isAdminFlag ||
-        (formName === 'pd' && isPDLeadFlag) ||
-        (formName === 'ems' && isEMSLeadFlag);
-
-    // If JWT says no permission, do a LIVE Discord role check as fallback
-    if (!canToggle) {
-        try {
-            const response = await fetch(`${DISCORD_API_URL}/guilds/${ACTIVE_GUILD_ID}/members/${req.user.id}`, {
-                headers: { 'Authorization': `Bot ${process.env.ACTIVE_BOT_TOKEN}` }
-            });
-
-            if (response.ok) {
-                const member = await response.json();
-                const roles = member.roles || [];
-
-                // Re-check with live roles
-                isAdminFlag = roles.includes(process.env.LSR_ADMIN_ROLE_ID) || req.user.id === MASTER_ADMIN_ID;
-                isPDLeadFlag = roles.includes(process.env.PD_HIGH_COMMAND_ROLE_ID);
-                isEMSLeadFlag = roles.includes(process.env.EMS_HIGH_COMMAND_ROLE_ID);
-
-                canToggle = isAdminFlag ||
-                    (formName === 'pd' && isPDLeadFlag) ||
-                    (formName === 'ems' && isEMSLeadFlag);
-            }
-        } catch (e) {
-            console.error("Live role check failed:", e);
-        }
-    }
-
-    if (!canToggle) {
-        return res.status(403).json({ message: "Insufficient permissions to toggle this form." });
-    }
-
-    try {
-        await db.query("UPDATE form_settings SET is_open = ? WHERE form_name = ?", [isOpen, formName]);
-        res.json({ success: true, message: `Form ${formName} status updated to ${isOpen ? 'OPEN' : 'CLOSED'}` });
-    } catch (e) {
-        console.error("Error toggling form:", e);
-        res.status(500).json({ success: false, message: "Database Error on toggle." });
-    }
-});
-
-// Switch Whitelist Type (Quiz/Form) (Admin Only)
-router.post('/settings/whitelist/switch', isAuthenticated, isAdmin, async (req, res) => {
-    const { type } = req.body; // 'quiz' or 'form'
-    if (type !== 'quiz' && type !== 'form') {
-        return res.status(400).json({ message: "Invalid type specified." });
-    }
-    try {
-        await db.query("UPDATE form_settings SET type = ? WHERE form_name = 'whitelist'", [type]);
-        res.json({ success: true, message: `Whitelist type switched to ${type.toUpperCase()}` });
-    } catch (e) {
-        console.error("Error switching whitelist type:", e);
-        res.status(500).json({ success: false, message: "Database Error on switch." });
-    }
-});
-
-
-// --- APPLICATION MANAGEMENT ENDPOINTS (Admin/Leads) ---
-
-// PD Management
-router.get('/pd', isAuthenticated, isPDLead, async (req, res) => {
-    const [rows] = await db.query("SELECT * FROM pd_applications ORDER BY submitted_at DESC");
-    res.json(rows);
-});
-
-router.put('/pd/:id', isAuthenticated, isPDLead, async (req, res) => {
-    const { status, reason } = req.body;
-    await db.query("UPDATE pd_applications SET status = ?, reason = ? WHERE id = ?", [status, reason || null, req.params.id]);
-    res.json({ success: true });
-});
-
-// EMS Management
-router.get('/ems', isAuthenticated, isEMSLead, async (req, res) => {
-    const [rows] = await db.query("SELECT * FROM ems_applications ORDER BY submitted_at DESC");
-    res.json(rows);
-});
-
-router.put('/ems/:id', isAuthenticated, isEMSLead, async (req, res) => {
-    const { status, reason } = req.body;
-    await db.query("UPDATE ems_applications SET status = ?, reason = ? WHERE id = ?", [status, reason || null, req.params.id]);
-    res.json({ success: true });
-});
-
-// Staff Management (Admin Only)
-router.get('/staff', isAuthenticated, isAdmin, async (req, res) => {
-    const [rows] = await db.query("SELECT * FROM staff_applications ORDER BY submitted_at DESC");
-    res.json(rows);
-});
-
-router.put('/staff/:id', isAuthenticated, isAdmin, async (req, res) => {
-    const { status, reason } = req.body;
-    await db.query("UPDATE staff_applications SET status = ?, reason = ? WHERE id = ?", [status, reason || null, req.params.id]);
-    res.json({ success: true });
-});
+        // "reason" is the player's answer to "Why join PD?" and must survive review.
+        const changed = await applyChange(req.user.id,
+            `UPDATE ${department}_applications SET status = ?, review_reason = ? WHERE id = ? AND status = 'pending' AND discord_id <> ?`,
+            [status, reason.trim() || null, id, req.user.id], `${department.toUpperCase()} application #${id} ${status}`);
+        if (!changed) return res.status(409).json({ message: 'Only pending applications from other people can be reviewed. Refresh to check the current decision.' });
+        res.json({ success: true });
+    });
+}
 
 module.exports = router;

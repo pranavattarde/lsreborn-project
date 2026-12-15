@@ -1,275 +1,65 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { AlertCircle, CheckCircle, ShieldAlert, AlertTriangle, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { getAuthToken } from '../auth';
 
-/**
- * AIQualityHUD - Minimalist Status Bar for AI Analysis
- * 
- * Handles AI service failures gracefully - never blocks submission.
- */
-const AIQualityHUD = ({ inputText, onAnalysisComplete }) => {
-    const [analysis, setAnalysis] = useState(null);
-    const [plagiarism, setPlagiarism] = useState(null);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState(null);
-    const [aiUnavailable, setAiUnavailable] = useState(false);
-    const [lastAnalyzedText, setLastAnalyzedText] = useState('');
-    const debounceTimerRef = useRef(null);
+export function Originality({ report }) {
+    if (!report) return null;
+    const { aiStyle, words, matches, overlap, sourceCount } = report;
+    return <div className="mt-2 rounded-lg border border-cyan-400/20 bg-cyan-950/20 p-3 text-sm text-slate-300 space-y-1">
+        <div className="flex flex-wrap gap-x-5 gap-y-2 font-medium">
+            <span>{words} words</span>
+            <span className="text-cyan-300">Source overlap {overlap == null ? '—' : overlap + '%'}</span>
+            <span>AI style {aiStyle == null ? '—' : aiStyle + '/100'}</span>
+        </div>
+        {matches?.map(m => <div key={m.name}>{m.url ?
+            <a className="text-cyan-300 underline" href={m.url} target="_blank" rel="noopener noreferrer">{m.name} ↗</a> : m.name}
+            {' · '}{m.matchedWords} matching words</div>)}
+        <p className="text-xs text-slate-400">Exact phrases of 8+ words across {sourceCount} rulebooks. {aiStyle == null
+            ? 'AI style needs at least 60 words of supported English text.'
+            : 'Experimental similarity to AI writing. This score cannot establish authorship.'} Human review decides.</p>
+    </div>;
+}
 
-    // Debounce API calls - wait 2 seconds after typing stops
+export function ReviewAnswers({ answers, originality, labels }) {
+    function read(value) {
+        try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return null; }
+    }
+    const data = read(answers);
+    const reports = read(originality);
+    if (!data || typeof data !== 'object') return <p className="text-slate-400">Answers are unavailable.</p>;
+    return <div className="space-y-4">{Object.entries(data).map(([key, value]) =>
+        typeof value === 'string' && <section key={key} className="rounded-xl border border-slate-700 bg-slate-900/60 p-4">
+            <h4 className="text-sm font-semibold text-cyan-300">{labels[key] || key}</h4>
+            <p className="text-sm text-slate-200 mt-2 whitespace-pre-wrap break-words">{value}</p>
+            <Originality report={reports?.[key]} />
+        </section>)}
+        {!reports && <p className="text-sm text-slate-400">No originality report was saved for this submission.</p>}
+    </div>;
+}
+
+export default function AIQualityHUD({ inputText = '' }) {
+    const [last, setLast] = useState(null);
+    const words = inputText.trim().split(/\s+/).filter(Boolean).length;
     useEffect(() => {
-        if (debounceTimerRef.current) {
-            clearTimeout(debounceTimerRef.current);
-        }
-
-        // Don't analyze if text is too short
-        if (!inputText || inputText.trim().length < 50) {
-            setAnalysis(null);
-            setPlagiarism(null);
-            setError(null);
-            setLoading(false);
-            setAiUnavailable(false);
-            return;
-        }
-
-        if (inputText === lastAnalyzedText) {
-            return;
-        }
-
-        setLoading(true);
-        setError(null);
-        setAiUnavailable(false);
-
-        debounceTimerRef.current = setTimeout(async () => {
+        if (words < 8) return;
+        const controller = new AbortController();
+        const timer = setTimeout(async () => {
             try {
-                const apiUrl = `${import.meta.env.VITE_API_URL}/api/analysis/analyze-text`;
-                console.log('[AIQualityHUD] Fetching:', apiUrl);
-
-                const response = await fetch(apiUrl, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem('authToken')}`
-                    },
+                const response = await fetch((import.meta.env.VITE_API_URL || '') + '/api/analysis', {
+                    method: 'POST', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+                    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getAuthToken() },
                     body: JSON.stringify({ text: inputText })
                 });
-
+                if (!response.ok) throw new Error();
                 const data = await response.json();
-                console.log('[AIQualityHUD] Response:', data);
-
-                // Check if backend returned an error flag
-                if (data.error === true || !response.ok) {
-                    console.error('[AIQualityHUD] Backend error:', data.message);
-                    setAiUnavailable(true);
-                    setError(data.message || 'Analysis failed');
-                    // Still call onAnalysisComplete with null so parent knows we're done
-                    if (onAnalysisComplete) {
-                        onAnalysisComplete({
-                            analysis: null,
-                            plagiarism: null,
-                            aiUnavailable: true
-                        });
-                    }
-                    return;
-                }
-
-                // Check for zeroed-out scores (service error fallback)
-                if (data.analysis &&
-                    data.analysis.quality === 0 &&
-                    data.analysis.aiProbability === 0 &&
-                    data.analysis.uniqueness === 0) {
-                    console.warn('[AIQualityHUD] All scores are 0 - treating as service error');
-                    setAiUnavailable(true);
-                    if (onAnalysisComplete) {
-                        onAnalysisComplete({
-                            analysis: null,
-                            plagiarism: null,
-                            aiUnavailable: true
-                        });
-                    }
-                    return;
-                }
-
-                setAnalysis(data.analysis);
-                setPlagiarism(data.plagiarism);
-                setLastAnalyzedText(inputText);
-                setError(null);
-                setAiUnavailable(false);
-
-                if (onAnalysisComplete) {
-                    onAnalysisComplete(data);
-                }
-            } catch (err) {
-                console.error('[AIQualityHUD] Fetch error:', err);
-                setAiUnavailable(true);
-                setError(err.message);
-                // Notify parent that AI is unavailable
-                if (onAnalysisComplete) {
-                    onAnalysisComplete({
-                        analysis: null,
-                        plagiarism: null,
-                        aiUnavailable: true
-                    });
-                }
-            } finally {
-                // ALWAYS stop loading regardless of success/error
-                setLoading(false);
+                if (!controller.signal.aborted) setLast({ text: inputText, data });
+            } catch {
+                if (!controller.signal.aborted) setLast({ text: inputText, data: null });
             }
-        }, 2000);
-
-        return () => {
-            if (debounceTimerRef.current) {
-                clearTimeout(debounceTimerRef.current);
-            }
-        };
-    }, [inputText, lastAnalyzedText, onAnalysisComplete]);
-
-    // Calculate authenticity (inverse of AI probability)
-    const authenticity = analysis ? 100 - analysis.aiProbability : 0;
-
-    // Get color based on score
-    const getBarColor = (score) => {
-        if (score >= 70) return 'bg-emerald-500';
-        if (score >= 40) return 'bg-amber-500';
-        return 'bg-rose-500';
-    };
-
-    const getTextColor = (score) => {
-        if (score >= 70) return 'text-emerald-400';
-        if (score >= 40) return 'text-amber-400';
-        return 'text-rose-400';
-    };
-
-    // Minimal state when no text
-    if (!inputText || inputText.trim().length < 50) {
-        return (
-            <div className="mt-2 px-3 py-2 bg-slate-900/60 rounded-lg border border-slate-700/50 opacity-60">
-                <div className="flex items-center gap-2 text-slate-500 text-xs">
-                    <div className="w-1.5 h-1.5 rounded-full bg-slate-600"></div>
-                    <span>AI Analysis • Write 50+ characters to scan</span>
-                </div>
-            </div>
-        );
-    }
-
-    return (
-        <div className="mt-2 px-3 py-2.5 bg-slate-900/80 backdrop-blur-sm rounded-lg border border-slate-700/50">
-            {/* Header with status */}
-            <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
-                    {loading ? (
-                        <>
-                            <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
-                            <span className="text-xs text-cyan-400">Scanning...</span>
-                        </>
-                    ) : aiUnavailable ? (
-                        <>
-                            <AlertTriangle className="w-3 h-3 text-amber-400" />
-                            <span className="text-xs text-amber-400">AI Unavailable</span>
-                        </>
-                    ) : error ? (
-                        <>
-                            <AlertCircle className="w-3 h-3 text-rose-400" />
-                            <span className="text-xs text-rose-400">Error</span>
-                        </>
-                    ) : analysis ? (
-                        <>
-                            <CheckCircle className="w-3 h-3 text-emerald-400" />
-                            <span className="text-xs text-slate-400">AI Analysis</span>
-                        </>
-                    ) : (
-                        <>
-                            <div className="w-2 h-2 rounded-full bg-slate-500"></div>
-                            <span className="text-xs text-slate-500">Ready</span>
-                        </>
-                    )}
-                </div>
-
-                {/* Plagiarism warning badge */}
-                {plagiarism?.isPlagiarized && (
-                    <div className="flex items-center gap-1 px-2 py-0.5 bg-rose-500/20 rounded text-rose-400 text-xs">
-                        <ShieldAlert className="w-3 h-3" />
-                        <span>Plagiarism Detected</span>
-                    </div>
-                )}
-            </div>
-
-            {/* AI Service Unavailable Message - Does NOT block submission */}
-            {aiUnavailable && !loading && (
-                <div className="py-2 px-3 bg-amber-500/10 border border-amber-500/20 rounded text-amber-300 text-xs">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <p className="font-medium">AI Service Unavailable</p>
-                            <p className="text-amber-400/80 mt-0.5">Manual Review Required • You may still submit</p>
-                        </div>
-                        <button
-                            onClick={() => {
-                                setAiUnavailable(false);
-                                setLastAnalyzedText(''); // Force re-analysis
-                                setLoading(true);
-                            }}
-                            className="px-2 py-1 bg-amber-500/20 border border-amber-500/30 rounded hover:bg-amber-500/30 transition-colors flex items-center gap-1"
-                        >
-                            <RefreshCw className="w-3 h-3" />
-                            Retry
-                        </button>
-                    </div>
-                </div>
-            )}
-
-            {/* Progress Bars - Only show if we have valid analysis */}
-            {analysis && !aiUnavailable ? (
-                <div className="space-y-2">
-                    {/* Quality Bar */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-xs text-slate-500 w-12">Quality</span>
-                        <div className="flex-1 h-1 bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                                className={`h-full ${getBarColor(analysis.quality)} transition-all duration-700 ease-out`}
-                                style={{ width: `${analysis.quality}%` }}
-                            />
-                        </div>
-                        <span className={`text-xs font-mono w-8 text-right ${getTextColor(analysis.quality)}`}>
-                            {analysis.quality}
-                        </span>
-                    </div>
-
-                    {/* Uniqueness Bar */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-xs text-slate-500 w-12">Unique</span>
-                        <div className="flex-1 h-1 bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                                className={`h-full ${getBarColor(analysis.uniqueness)} transition-all duration-700 ease-out`}
-                                style={{ width: `${analysis.uniqueness}%` }}
-                            />
-                        </div>
-                        <span className={`text-xs font-mono w-8 text-right ${getTextColor(analysis.uniqueness)}`}>
-                            {analysis.uniqueness}
-                        </span>
-                    </div>
-
-                    {/* Authenticity (Real) Bar */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-xs text-slate-500 w-12">Real</span>
-                        <div className="flex-1 h-1 bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                                className={`h-full ${getBarColor(authenticity)} transition-all duration-700 ease-out`}
-                                style={{ width: `${authenticity}%` }}
-                            />
-                        </div>
-                        <span className={`text-xs font-mono w-8 text-right ${getTextColor(authenticity)}`}>
-                            {authenticity}
-                        </span>
-                    </div>
-                </div>
-            ) : loading ? (
-                <div className="flex items-center gap-2 py-1">
-                    <div className="flex-1 h-1 bg-slate-800 rounded-full overflow-hidden">
-                        <div className="h-full w-1/3 bg-cyan-500/50 rounded-full animate-pulse"></div>
-                    </div>
-                </div>
-            ) : null}
-        </div>
-    );
-};
-
-export default AIQualityHUD;
+        }, 800);
+        return () => { clearTimeout(timer); controller.abort(); };
+    }, [inputText, words]);
+    if (words < 8) return <p className="text-xs text-slate-400 mt-1">{words} words · Phrase matching starts at 8 words.</p>;
+    if (last?.text !== inputText) return <p className="text-xs text-cyan-300 mt-1">{words} words · Checking…</p>;
+    if (!last.data) return <p className="text-xs text-amber-200">Live check unavailable. You can still submit.</p>;
+    return <Originality report={last.data} />;
+}

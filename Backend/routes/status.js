@@ -1,54 +1,45 @@
 const router = require('express').Router();
 const fetch = require('node-fetch');
 
-// Make sure this is the correct, direct URL to your JSON file
-const SERVER_STATUS_JSON_URL = process.env.FIVEM_SERVER_URL || 'http://15.235.128.114:32120/players.json';
-const DYNAMIC_JSON_URL = process.env.FIVEM_DYNAMIC_URL || 'http://15.235.128.114:32120/dynamic.json';
+const playersUrl = process.env.FIVEM_SERVER_URL || 'http://15.235.128.114:32120/players.json';
+let snapshot;
+let expiresAt = 0;
+let pending;
 
-router.get('/', async (req, res) => {
+async function getJson(url, timeout) {
+    const response = await fetch(url, {
+        signal: AbortSignal.timeout(timeout), size: 1024 * 1024, redirect: 'error'
+    });
+    if (!response.ok) throw new Error('FiveM status unavailable');
+    return response.json();
+}
+
+async function getStatus() {
     try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-        const response = await fetch(SERVER_STATUS_JSON_URL, { signal: controller.signal });
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-            throw new Error(`Failed to fetch status file: ${response.statusText}`);
-        }
-        const data = await response.json();
-        const playerCount = Array.isArray(data) ? data.length : (data.players ? data.players.length : 0);
-
-        let maxPlayers = 128;
-        try {
-            const dynamicController = new AbortController();
-            const dynTimeoutId = setTimeout(() => dynamicController.abort(), 3000);
-            const dynRes = await fetch(DYNAMIC_JSON_URL, { signal: dynamicController.signal });
-            clearTimeout(dynTimeoutId);
-
-            if (dynRes.ok) {
-                const dynData = await dynRes.json();
-                if (dynData.sv_maxclients) {
-                    maxPlayers = parseInt(dynData.sv_maxclients, 10) || 128;
-                }
-            }
-        } catch(dErr) {
-            // Non-critical if dynamic.json fails
-        }
-
-        res.json({
-            online: true,
-            players: playerCount,
-            maxPlayers: maxPlayers
-        });
-    } catch (error) {
-        console.error("Error fetching server status:", error.message);
-        res.json({
-            online: false,
-            players: 0,
-            maxPlayers: 0
-        });
+        const dynamicUrl = process.env.FIVEM_DYNAMIC_URL || new URL('dynamic.json', playersUrl).href;
+        const [players, dynamic] = await Promise.all([
+            getJson(playersUrl, 5000),
+            getJson(dynamicUrl, 3000).catch(() => null)
+        ]);
+        const list = Array.isArray(players) ? players : players?.players;
+        if (!Array.isArray(list)) throw new Error('Invalid player list');
+        const max = Number(dynamic?.sv_maxclients);
+        return { online: true, players: list.length, maxPlayers: Number.isInteger(max) && max > 0 ? max : 128 };
+    } catch {
+        return { online: false, players: 0, maxPlayers: 0 };
     }
+}
+
+// A burst of home-page visits should only trigger one pair of upstream requests.
+router.get('/', async (req, res) => {
+    if (Date.now() >= expiresAt) {
+        pending ??= getStatus().then(data => {
+            snapshot = data;
+            expiresAt = Date.now() + 10000;
+        }).finally(() => { pending = null; });
+        await pending;
+    }
+    res.json(snapshot);
 });
 
 module.exports = router;

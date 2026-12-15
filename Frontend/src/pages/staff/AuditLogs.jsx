@@ -1,16 +1,35 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import Card from '../../components/Card';
 import { Search } from 'lucide-react';
 
-const AuditLogs = ({ user }) => {
-    // This component is currently a placeholder.
-    // In a real app, you would fetch logs from your backend.
-    const [logs, setLogs] = useState([
-        { id: 1, timestamp: new Date().toISOString(), user: 'admin', action: 'Approved application for Jax Teller.' },
-        { id: 2, timestamp: new Date(Date.now() - 3600000).toISOString(), user: 'mod', action: 'Rejected application for Isabella Rossi.' },
-    ]);
+import { getAuthToken } from '../../auth';
+
+const AuditLogs = () => {
+    const [logs, setLogs] = useState([]);
+    const [error, setError] = useState(false);
+    const [isLoading, setIsLoading] = useState(true);
+    useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        async function load() {
+            try {
+                const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/management/audit', {
+                    headers: { Authorization: 'Bearer ' + getAuthToken() }, signal
+                });
+                if (!res.ok) throw new Error();
+                const rows = await res.json();
+                if (!signal.aborted) setLogs(rows);
+            } catch {
+                if (!signal.aborted) setError(true);
+            } finally {
+                if (!signal.aborted) setIsLoading(false);
+            }
+        }
+        load();
+        return () => controller.abort();
+    }, []);
     const [searchTerm, setSearchTerm] = useState('');
-    const [isLoading, setIsLoading] = useState(false);
+
 
     const filteredLogs = useMemo(() => {
         return logs.filter(log => 
@@ -22,6 +41,7 @@ const AuditLogs = ({ user }) => {
     return (
         <div className="animate-fade-in">
             <h2 className="text-3xl font-bold text-cyan-400 mb-6">Audit Logs</h2>
+            <p className="text-gray-400 mb-3">Showing up to 200 recent staff actions recorded by this portal.</p>
             <div className="relative mb-6">
                 <input 
                     type="text" 
@@ -32,7 +52,7 @@ const AuditLogs = ({ user }) => {
                 />
                 <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-cyan-400/70" />
             </div>
-            {isLoading ? <p>Loading logs...</p> : (
+            {isLoading ? <p>Loading logs...</p> : error ? <p role="alert">Audit logs are unavailable.</p> : !filteredLogs.length ? <p>No matching actions.</p> : (
                 <Card>
                     <div className="overflow-x-auto">
                         <table className="w-full text-left">

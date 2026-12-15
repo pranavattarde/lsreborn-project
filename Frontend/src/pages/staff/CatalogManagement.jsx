@@ -1,14 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import ReactDOM from 'react-dom';
+import { getAuthToken } from '../../auth';
+import React, { useState, useEffect, useCallback } from 'react';
+import DialogPortal from '../../components/DialogPortal';
 import { ShoppingBag, Plus, Trash2, Edit3, Image as ImageIcon, Coins, Search, Tag, Check, AlertCircle, X, Upload, Loader2, IndianRupee } from 'lucide-react';
 import Card from '../../components/Card';
 import AnimatedButton from '../../components/AnimatedButton';
 
+const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 const CATEGORY_OPTIONS = ['Vehicles', 'VIP Perks', 'Currency', 'Businesses', 'Weapons & Gear', 'Custom Perks', 'General'];
 
-const getAuthToken = () => localStorage.getItem('authToken') || localStorage.getItem('token') || '';
 
-const CatalogManagement = ({ user }) => {
+const CatalogManagement = () => {
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -37,21 +38,19 @@ const CatalogManagement = ({ user }) => {
     // Delete confirmation state
     const [deletingId, setDeletingId] = useState(null);
 
-    // Body scroll lock effect when modal is open
-    useEffect(() => {
-        if (isModalOpen || deletingId) {
-            document.body.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = 'unset';
+
+
+    const closeEditor = () => {
+        if (!submitting) {
+            setSelectedFile(null);
+            setIsModalOpen(false);
         }
-        return () => {
-            document.body.style.overflow = 'unset';
-        };
-    }, [isModalOpen, deletingId]);
+    };
+    const closeDelete = () => {
+        if (!submitting) setDeletingId(null);
+    };
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'https://lsreborn-backend.onrender.com';
-
-    const fetchCatalog = async () => {
+    const fetchCatalog = useCallback(async () => {
         setLoading(true);
         try {
             const res = await fetch(`${apiUrl}/api/catalog?t=${Date.now()}`);
@@ -67,11 +66,11 @@ const CatalogManagement = ({ user }) => {
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
         fetchCatalog();
-    }, []);
+    }, [fetchCatalog]);
 
     const openAddModal = () => {
         setEditingItem(null);
@@ -109,23 +108,41 @@ const CatalogManagement = ({ user }) => {
         const file = e.target.files[0];
         if (!file) return;
 
-        if (!file.type.startsWith('image/')) {
+        setSelectedFile(null);
+        setImagePreview('');
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
             setModalError('Please select a valid image file (PNG, JPG, WEBP).');
             return;
         }
 
-        if (file.size > 8 * 1024 * 1024) {
-            setModalError('Image size must be under 8MB.');
+        if (!file.size || file.size > 5 * 1024 * 1024) {
+            setModalError('Choose a nonempty image up to 5 MiB.');
             return;
         }
 
         setModalError(null);
         setSelectedFile(file);
+        setFormData(current => ({ ...current, image_url: '' }));
+    };
+
+    useEffect(() => {
+        if (!selectedFile) return;
+        const url = URL.createObjectURL(selectedFile);
+        setImagePreview(url);
+        return () => URL.revokeObjectURL(url);
+    }, [selectedFile]);
+
+    const imageData = file => new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onloadend = () => {
-            setImagePreview(reader.result);
-        };
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Could not read the selected image.'));
         reader.readAsDataURL(file);
+    });
+
+    const validateImageUrl = value => {
+        if (!URL.canParse(value) || value.length > 500) return false;
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password;
     };
 
     const handleSubmit = async (e) => {
@@ -137,8 +154,8 @@ const CatalogManagement = ({ user }) => {
             return;
         }
 
-        if (!selectedFile && !formData.image_url.trim() && !imagePreview) {
-            setModalError('Please select an image file or paste an image URL!');
+        if (!selectedFile && !validateImageUrl(formData.image_url.trim())) {
+            setModalError('Choose an image or paste a valid HTTPS image URL.');
             return;
         }
 
@@ -148,21 +165,24 @@ const CatalogManagement = ({ user }) => {
         try {
             const token = getAuthToken();
             // Step 1: Upload image to Cloudinary if local file chosen
-            if (selectedFile && imagePreview) {
+            if (selectedFile) {
                 setUploadingStatus('Uploading image to Cloudinary...');
                 const uploadRes = await fetch(`${apiUrl}/api/catalog/upload`, {
                     method: 'POST',
+                    signal: AbortSignal.timeout(75000),
                     headers: {
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${token}`
                     },
-                    credentials: 'include',
-                    body: JSON.stringify({ image: imagePreview })
+                    body: JSON.stringify({ image: await imageData(selectedFile) })
                 });
 
                 const uploadData = await uploadRes.json();
                 if (uploadRes.ok && uploadData.url) {
                     finalImageUrl = uploadData.url;
+                    setSelectedFile(null);
+                    setImagePreview(finalImageUrl);
+                    setFormData(previous => ({ ...previous, image_url: finalImageUrl }));
                 } else {
                     throw new Error(uploadData.message || 'Cloudinary upload failed.');
                 }
@@ -181,12 +201,11 @@ const CatalogManagement = ({ user }) => {
             };
 
             const res = await fetch(url, {
-                method,
+                method, signal: AbortSignal.timeout(75000),
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
-                credentials: 'include',
                 body: JSON.stringify(payload)
             });
 
@@ -212,14 +231,15 @@ const CatalogManagement = ({ user }) => {
     };
 
     const handleDelete = async (id) => {
+        if (submitting) return;
+        setSubmitting(true);
         try {
             const token = getAuthToken();
             const res = await fetch(`${apiUrl}/api/catalog/${id}`, {
-                method: 'DELETE',
+                method: 'DELETE', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Authorization': `Bearer ${token}`
                 },
-                credentials: 'include'
             });
             if (res.ok) {
                 setMessage({ type: 'success', text: 'Item deleted from catalogue.' });
@@ -232,6 +252,8 @@ const CatalogManagement = ({ user }) => {
         } catch (err) {
             console.error("Delete error:", err);
             setMessage({ type: 'error', text: 'Error connecting to backend server.' });
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -252,7 +274,7 @@ const CatalogManagement = ({ user }) => {
                         Catalogue & Shop Management
                     </h2>
                     <p className="text-gray-400 text-sm mt-1">
-                        Add, edit, or remove items displayed in the public Kaizen City Catalogue.
+                        Add, edit, or remove items displayed in the public LSReborn Catalogue.
                     </p>
                 </div>
                 <AnimatedButton 
@@ -334,7 +356,7 @@ const CatalogManagement = ({ user }) => {
                                         src={item.image_url} 
                                         alt={item.name}
                                         className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl transition-transform duration-500 group-hover:scale-105"
-                                        onError={(e) => { e.target.src = 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png'; }}
+                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
                                     />
                                     <div className="absolute top-2.5 left-2.5 z-20 bg-gray-950/90 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-semibold text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 shadow-lg">
                                         <Tag size={12} />
@@ -393,10 +415,10 @@ const CatalogManagement = ({ user }) => {
             )}
 
             {/* REACT PORTAL: Add / Edit Modal Rendered Directly to document.body */}
-            {isModalOpen && ReactDOM.createPortal(
+            {isModalOpen && <DialogPortal label={editingItem ? 'Edit catalogue item' : 'Add catalogue item'} onClose={closeEditor}>
                 <div 
                     className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in overflow-y-auto"
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={closeEditor}
                 >
                     <div 
                         className="bg-gray-900 border border-cyan-500/30 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5 max-h-[85vh] overflow-y-auto relative z-[1000000] my-auto"
@@ -407,7 +429,7 @@ const CatalogManagement = ({ user }) => {
                                 <ShoppingBag className="text-cyan-400" size={22} />
                                 {editingItem ? 'Edit Catalogue Item' : 'Add New Item to Catalogue'}
                             </h3>
-                            <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-white transition-colors">
+                            <button aria-label="Close editor" disabled={submitting} onClick={closeEditor} className="text-gray-400 hover:text-white transition-colors">
                                 <X size={20} />
                             </button>
                         </div>
@@ -425,7 +447,8 @@ const CatalogManagement = ({ user }) => {
                             </div>
                         )}
 
-                        <form onSubmit={handleSubmit} className="space-y-4">
+                        <form onSubmit={handleSubmit}>
+                            <fieldset disabled={submitting} className="space-y-4 min-w-0">
                             <div>
                                 <label className="block text-xs font-bold text-gray-300 uppercase tracking-wider mb-1.5">
                                     Item Name <span className="text-rose-400">*</span>
@@ -434,6 +457,7 @@ const CatalogManagement = ({ user }) => {
                                     type="text"
                                     required
                                     placeholder="e.g. Pegassi Zorrusso (Custom Import Car)"
+                                    maxLength={255}
                                     value={formData.name}
                                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                                     className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500/60"
@@ -468,7 +492,7 @@ const CatalogManagement = ({ user }) => {
                                         )}
                                         <input
                                             type="number"
-                                            min="0"
+                                            min="0" max="2147483647" step="1"
                                             required
                                             placeholder="500"
                                             value={formData.price_coins}
@@ -506,14 +530,15 @@ const CatalogManagement = ({ user }) => {
                                         <Upload size={16} className="text-cyan-400" />
                                         <span>Choose Photo File from Computer</span>
                                         <input
+                                            disabled={submitting}
                                             type="file"
-                                            accept="image/*"
+                                            accept="image/png,image/jpeg,image/webp"
                                             onChange={handleFileChange}
                                             className="hidden"
                                         />
                                     </label>
                                     <p className="text-[11px] text-gray-500 mt-1 text-center">
-                                        Selecting a file will automatically upload it to Cloudinary.
+                                        PNG, JPEG or WebP up to 5 MiB. Uploads when you save.
                                     </p>
                                 </div>
 
@@ -527,12 +552,13 @@ const CatalogManagement = ({ user }) => {
                                 <div className="relative">
                                     <ImageIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                                     <input
-                                        type="url"
+                                        type="url" maxLength={500}
                                         placeholder="https://res.cloudinary.com/.../image.png"
                                         value={formData.image_url}
                                         onChange={(e) => {
                                             setFormData({ ...formData, image_url: e.target.value });
-                                            if (!selectedFile) setImagePreview(e.target.value);
+                                            setSelectedFile(null);
+                                            setImagePreview(validateImageUrl(e.target.value) ? e.target.value : '');
                                         }}
                                         className="w-full bg-gray-900 border border-gray-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500/60"
                                     />
@@ -540,15 +566,15 @@ const CatalogManagement = ({ user }) => {
                             </div>
 
                             {/* Live Image Preview */}
-                            {(imagePreview || formData.image_url) && (
+                            {imagePreview && (
                                 <div className="p-3 bg-gray-950 rounded-xl border border-gray-800 space-y-2">
                                     <span className="text-xs font-semibold text-gray-400 block">Photo Preview:</span>
                                     <div className="h-36 w-full rounded-lg overflow-hidden bg-gray-900 border border-cyan-500/20">
                                         <img 
-                                            src={imagePreview || formData.image_url} 
+                                            src={imagePreview}
                                             alt="Preview"
                                             className="w-full h-full object-cover"
-                                            onError={(e) => { e.target.src = 'https://res.cloudinary.com/n8ql5bui/image/upload/v1785606470/KAIZEN_CITY_LOGO_lk0ycw.png'; }}
+                                            onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
                                         />
                                     </div>
                                 </div>
@@ -559,7 +585,7 @@ const CatalogManagement = ({ user }) => {
                                     Item Description (Optional)
                                 </label>
                                 <textarea
-                                    rows="3"
+                                    rows="3" maxLength={10000}
                                     placeholder="Describe features, stats, speed, or perk details..."
                                     value={formData.description}
                                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
@@ -577,7 +603,7 @@ const CatalogManagement = ({ user }) => {
                             <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-800">
                                 <button
                                     type="button"
-                                    onClick={() => setIsModalOpen(false)}
+                                    onClick={closeEditor}
                                     className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm font-semibold rounded-xl transition-colors"
                                 >
                                     Cancel
@@ -590,17 +616,17 @@ const CatalogManagement = ({ user }) => {
                                     {submitting ? 'Uploading & Saving...' : editingItem ? 'Update Item' : 'Add Item'}
                                 </AnimatedButton>
                             </div>
+                            </fieldset>
                         </form>
                     </div>
-                </div>,
-                document.body
-            )}
+                </div>
+            </DialogPortal>}
 
             {/* Delete Confirmation Modal - Rendered to document.body */}
-            {deletingId && ReactDOM.createPortal(
+            {deletingId && <DialogPortal label="Confirm item deletion" onClose={closeDelete}>
                 <div 
                     className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in overflow-y-auto"
-                    onClick={() => setDeletingId(null)}
+                    onClick={closeDelete}
                 >
                     <div 
                         className="bg-gray-900 border border-rose-500/30 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 relative z-[1000000] my-auto"
@@ -615,22 +641,21 @@ const CatalogManagement = ({ user }) => {
                         </p>
                         <div className="flex items-center justify-end gap-3 pt-3">
                             <button
-                                onClick={() => setDeletingId(null)}
+                                onClick={closeDelete}
                                 className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm font-semibold rounded-xl"
                             >
                                 Cancel
                             </button>
                             <button
-                                onClick={() => handleDelete(deletingId)}
+                                disabled={submitting} onClick={() => handleDelete(deletingId)}
                                 className="px-5 py-2 bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold rounded-xl shadow-lg shadow-rose-600/20"
                             >
                                 Yes, Delete Item
                             </button>
                         </div>
                     </div>
-                </div>,
-                document.body
-            )}
+                </div>
+            </DialogPortal>}
         </div>
     );
 };
