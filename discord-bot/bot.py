@@ -4,7 +4,7 @@ import asyncio
 from contextlib import contextmanager
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import ssl
 from tempfile import TemporaryDirectory
 
@@ -34,6 +34,20 @@ def database_engine():
     raise RuntimeError("DB_ENGINE must be mysql or postgres.")
 
 
+def mysql_socket():
+    value = os.getenv("DB_SOCKET_PATH", "").strip()
+    if not value:
+        return None
+    host = os.getenv("DB_HOST", "").strip()
+    path = PurePosixPath(value)
+    if (database_engine() != "mysql" or os.name != "posix"
+            or host not in {"", "localhost", "127.0.0.1", "::1"}
+            or not path.is_absolute() or value.startswith("//")
+            or "\\" in value or ".." in path.parts or "\0" in value):
+        raise RuntimeError("DB_SOCKET_PATH requires a local MySQL server and an absolute Unix socket path.")
+    return value
+
+
 @contextmanager
 def postgres_ca(ca, path):
     # libpq reads certificates from a file during the TLS handshake.
@@ -48,13 +62,17 @@ def postgres_ca(ca, path):
 
 def db_connect():
     postgres = database_engine() == "postgres"
+    socket_path = mysql_socket()
     ca = os.getenv("DB_SSL_CA", "").replace("\\n", "\n")
     path = os.getenv("DB_SSL_CA_PATH") or Path(__file__).resolve().parents[1] / "Backend" / "ca.pem"
     config = dict(
-        host=required("DB_HOST"), port=int(os.getenv("DB_PORT") or (5432 if postgres else 3306)),
         user=required("DB_USER"), password=required("DB_PASSWORD"),
         connect_timeout=5, autocommit=True,
     )
+    if socket_path:
+        config["unix_socket"] = socket_path
+    else:
+        config.update(host=required("DB_HOST"), port=int(os.getenv("DB_PORT") or (5432 if postgres else 3306)))
     if postgres:
         import psycopg
         from psycopg.rows import dict_row
@@ -65,7 +83,7 @@ def db_connect():
                 options="-c timezone=UTC -c statement_timeout=8000",
             )
 
-    context = ssl.create_default_context(
+    context = None if socket_path else ssl.create_default_context(
         cadata=ca or None,
         cafile=None if ca else str(path),
     )
@@ -236,7 +254,9 @@ async def on_ready():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     database_engine()
-    for key in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+    if not mysql_socket():
+        required("DB_HOST")
+    for key in ("DB_USER", "DB_PASSWORD", "DB_NAME"):
         required(key)
     for key in ("TARGET_CHANNEL_ID", "APPLICATION_ROLE_ID", "PREMIUM_APPLICANT_ROLE_ID",
                 "WAITING_FOR_APPROVAL_ROLE_ID", "WHITELISTED_ROLE_ID", "COOLDOWN_ROLE_ID"):

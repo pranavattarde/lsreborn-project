@@ -16,9 +16,16 @@ const server=http.createServer((req,res)=>{
 })
 const answers = "I stayed at the harbor every morning before my first day of work. ".repeat(16).trim()
 const reports={words:208,aiStyle:17,overlap:12,matches:[{name:"Fixture Rulebook",url:"https://example.test/",matchedWords:25}],sourceCount:4}
+const scenarioReport={...reports,words:16,aiStyle:7,overlap:6}
+const prompts=type=>[
+  {id:type+"-025",prompt:"How would you involve a new player in a "+type+" scene?"},
+  {id:type+"-002",prompt:"What happens after your character makes a mistake in the "+type+" scene?"}
+]
+const scenarioText=id=>"My character would listen to the visitor first and help them find a role in the scene. "+id
+const reviewed=prompts("review")[0]
 const submittedAt="2026-12-01T11:02:03Z"
-const app={id:1,characterName:"Fixture Reviewer",characterAge:30,irlAge:24,irlName:"Test",submittedAt,backstory:answers,discordId:"110000000000000001",questions:JSON.stringify({experience:"Experience",foundUs:"Local"}),originality:JSON.stringify({backstory:reports}),status:"pending"}
-const job={id:2,character_name:"Fixture Citizen",submitted_at:submittedAt,discord_id:"110000000000000003",irl_age:22,irl_name:"Sample",responses:JSON.stringify({experience:"Fixture Long form experience"}),originality:JSON.stringify({experience:reports}),status:"pending"}
+const app={id:1,characterName:"Fixture Reviewer",characterAge:30,irlAge:24,irlName:"Test",submittedAt,backstory:answers,discordId:"110000000000000001",questions:JSON.stringify({experience:"Experience",foundUs:"Local",[reviewed.prompt]:scenarioText(reviewed.id)}),originality:JSON.stringify({backstory:reports,[reviewed.prompt]:scenarioReport}),status:"pending"}
+const job={id:2,character_name:"Fixture Citizen",submitted_at:submittedAt,discord_id:"110000000000000003",irl_age:22,irl_name:"Sample",responses:JSON.stringify({experience:"Fixture Long form experience",[reviewed.prompt]:scenarioText(reviewed.id)}),originality:JSON.stringify({experience:reports,[reviewed.prompt]:scenarioReport}),status:"pending"}
 const session="T".repeat(43)
 const fixture={id:"110000000000000000",username:"Fixture",isAdmin:true,isStaff:true,isWhitelisted:false,inGuild:true,roles:[]}
 const questions=Array.from({length:15},(_,i)=>({question:"Question "+(i+1),options:["Yes","No"]}))
@@ -27,7 +34,7 @@ const errors=[], unknown=[],overflow=[]
 let browser,base
 async function run(width){
  const ctx=await browser.newContext({viewport:{width,height:880},deviceScaleFactor:1,serviceWorkers:"block",hasTouch:width<600})
- let user={...fixture}, joined=false, failDb=false, failQuiz=true, posts=[]
+ let user={...fixture}, joined=false, failDb=false, failQuiz=true, failPrompts=false, reversePrompts=false, emptyPrompts=false, posts=[]
  await ctx.route("**/*",async route=>{
    const req=route.request(), url=new URL(req.url()), p=url.pathname
    if (url.origin===base&&!p.startsWith("/api/"))return route.continue()
@@ -46,11 +53,16 @@ async function run(width){
    if(p==="/api/queue/join"||p==="/api/queue/leave"){joined=p.endsWith("join");return send({})}
    if(p==="/api/forms/all-status")return failDb?send({message:"DB unavailable"},503):send(statuses)
    if(p.startsWith("/api/forms/status/"))return send({status:null})
+   if(p.startsWith("/api/forms/prompts/")){
+     if(failPrompts)return send({},503)
+     const assigned=emptyPrompts?[]:prompts(p.split("/").at(-1))
+     return send({questions:reversePrompts?assigned.reverse():assigned})
+   }
    if(p==="/api/forms/quiz")return send({attemptId:"sample",questions})
    if(p==="/api/forms/submit/whitelist"&&failQuiz){failQuiz=false;return send({},503)}
    if(p==="/api/forms/submit/whitelist")return send({score:15,total:15,passed:true,message:"Quiz processed successfully."})
    if(p.startsWith("/api/forms/submit/"))return send({success:true},201)
-   if(p==="/api/analysis")return send(reports)
+   if(p==="/api/analysis")return send(req.postDataJSON().text.startsWith("My character would")?scenarioReport:reports)
    if(p==="/api/applications")return req.method()==="POST"?send({message:"Received."},201):send([app])
    if(p==="/api/management/settings")return send(Object.entries(statuses).map(([form_name,data])=>({form_name,...data})))
    if(p==="/api/management/audit")return send([])
@@ -81,7 +93,13 @@ async function run(width){
    await hit(name)
    const dialog=page.locator("dialog[open]")
    await dialog.waitFor()
-   if(expectReport){await dialog.getByText("AI style 17/100").waitFor();await dialog.getByText("Source overlap 12%").waitFor()}
+   if(expectReport){
+     await dialog.getByText("AI style 17/100").waitFor();await dialog.getByText("Source overlap 12%").waitFor()
+     const answer=dialog.locator("section").filter({hasText:reviewed.prompt}).last()
+     await answer.getByText(scenarioText(reviewed.id),{exact:true}).waitFor()
+     await answer.getByText("Source overlap 6%").waitFor()
+     await answer.getByText("AI style 7/100").waitFor()
+   }
    await check(name)
    await page.keyboard.press("Escape")
    await dialog.waitFor({state:"detached"})
@@ -90,6 +108,19 @@ async function run(width){
  async function flow(label,fn){try{await fn()}catch(e){
    const detail=(await page.locator("body").innerText()).slice(0,300)
    errors.push([width,label,e.message.slice(0,440),detail]);console.error("FAIL",width,label,e.message.slice(0,200),detail);await page.screenshot({path:path.join(__dirname,"fail-"+width+"-"+label+".png")})}}
+ async function answerScenarios(type){
+   for (const {id,prompt} of prompts(type)){
+     const input=page.getByLabel(prompt,{exact:true})
+     await input.waitFor()
+     assert.equal(await input.getAttribute("maxlength"),"4000")
+     assert.equal(await input.evaluate(el=>el.required),true)
+     await input.fill(scenarioText(id))
+   }
+   await page.getByText("AI style 7/100",{exact:true}).nth(1).waitFor()
+ }
+ function assertScenarios(type,body){
+   assert.deepEqual(body.scenarioAnswers,Object.fromEntries(prompts(type).map(({id})=>[id,scenarioText(id)])))
+ }
  await flow("home",()=>go("/",button("Start Your Journey")))
  await flow("news",()=>go("/news",text("LSReborn News")))
  await flow("rules",()=>go("/rules",text("RULEBOOK")))
@@ -100,12 +131,21 @@ async function run(width){
    user={...fixture,isAdmin:false,isStaff:false}
    failDb=true
    await go("/apply",button("Retry")); failDb=false
+   failPrompts=true
    await hit("Retry");await hit("Start Form"); await text("Citizenship Application (Written)").waitFor()
+   await button("Retry scenarios").waitFor()
+   assert.equal(await button("Submit Application").isEnabled(),false)
+   failPrompts=false
+   await hit("Retry scenarios")
    for(const [name,val] of Object.entries({irlName:"Test",irlAge:"22",characterName:"Demo",characterAge:"28",backstory:answers,foundUs:"Local",experience:"Test experience"}))await page.fill("#"+name,val)
    await text("AI style 17/100").waitFor()
+   await answerScenarios("whitelist")
    await check("live feedback")
+   reversePrompts=true
    await page.reload({waitUntil:"domcontentloaded"})
    await hit("Start Form")
+   for(const {id,prompt} of prompts("whitelist")) assert.equal(await page.getByLabel(prompt,{exact:true}).inputValue(),scenarioText(id))
+   reversePrompts=false
    assert.equal(await page.inputValue("#characterName"),"Demo")
    assert.equal(await page.inputValue("#characterAge"),"28")
    assert.equal(await page.inputValue("#backstory"),answers)
@@ -116,8 +156,16 @@ async function run(width){
    const body=posts.find(x=>x.p==="/api/applications")?.json
    assert.equal(body.backstory,answers)
    assert.equal(body.questions.experience,"Test experience")
+   assertScenarios("whitelist",body)
  })
  user={...fixture,isAdmin:false,isStaff:false,isWhitelisted:true}
+ await flow("empty-prompts",async()=>{
+   emptyPrompts=true
+   await go("/apply-pd",button("Submit Application"))
+   assert.equal(await button("Submit Application").isEnabled(),true)
+   assert.equal(await page.locator("fieldset").count(),0)
+   emptyPrompts=false
+ })
  for(const type of ["pd","ems","staff"]){
    await flow(type,async()=>{
      await go("/apply-"+type,button("Submit Application"))
@@ -127,14 +175,16 @@ async function run(width){
        if(t==="checkbox")await e.check()
        else await e.fill(t==="number"?"25":"Sample")
      }
-     const areas=await page.locator("textarea").all()
+     const areas=await page.locator("textarea:not([name^='scenarioAnswers.'])").all()
      await areas[0].pressSequentially("Story")
      assert.equal(await areas[0].inputValue(),"Story")
      for(let i=0;i<areas.length;i++)await areas[i].fill(i?"Answer "+i:answers)
      await text("AI style 17/100").waitFor()
+     await answerScenarios(type)
      await hit("Submit Application")
      await text("Application Submitted").waitFor()
      const body=posts.find(x=>x.p==="/api/forms/submit/"+type)?.json
+     assertScenarios(type,body)
      for(const [i,value] of areas.entries()) assert.ok(Object.values(body).includes(i?"Answer "+i:answers))
    })
  }

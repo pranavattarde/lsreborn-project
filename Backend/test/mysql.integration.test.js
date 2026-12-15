@@ -31,7 +31,7 @@ async function exerciseRoutes(t, engine, env) {
         DB_NAME: 'lsr_test', DB_LOCAL_PLAINTEXT: 'true', DB_USER: dbUser, DB_PASSWORD: dbPassword,
         DB_SSL_CA: '', DB_SSL_CA_PATH: '', DATABASE_URL: '', POSTGRES_URL: '', YOUTUBE_API_KEY: '',
         PGHOST: '127.0.0.1', PGPORT: String(port), PGDATABASE: 'lsr_test', PGUSER: dbUser, PGPASSWORD: dbPassword,
-        ACTIVE_BOT_TOKEN: '', DISCORD_BOT_TOKEN: '', RENDER: 'false',
+        ACTIVE_BOT_TOKEN: '', DISCORD_BOT_TOKEN: '', DISCORD_CLIENT_SECRET: 'local-fixture-only', RENDER: 'false',
         POLICE_ROLE_ID: '100', EMS_ROLE_ID: '101', PREMIUM_ROLE_ID: '102', PREMIUM_APPLICANT_ROLE_ID: '103'
     });
     const client = global.fetch.bind(global);
@@ -120,6 +120,13 @@ async function exerciseRoutes(t, engine, env) {
         assert.equal(result.status, status, args[0] + ' returned ' + result.status + ' ' + (result.data.message || ''));
         return result.data;
     }
+    async function scenarios(type, user) {
+        const { questions } = await expect(200, 'forms/prompts/' + type, user);
+        assert.ok([0, 5].includes(questions.length));
+        for (const item of questions) assert.deepEqual(Object.keys(item).sort(), ['id','prompt']);
+        const answers = Object.fromEntries(questions.map(({id}) => [id, 'Fixture answer to ' + id]));
+        return { answers, stored: Object.fromEntries(questions.map(({id,prompt}) => [prompt,answers[id]])) };
+    }
 
     assert.equal(Boolean(db.isPostgres), postgres, 'Database adapter must match the requested engine');
     const [[target]] = await db.query(postgres
@@ -147,7 +154,9 @@ async function exerciseRoutes(t, engine, env) {
     });
 
     await t.test('different players can submit to the same department at once', async () => {
-        const submissions = await Promise.all(citizens.map(name => request('forms/submit/pd', name, {
+        const assignments = await Promise.all(citizens.map(name => scenarios('pd', name)));
+        const submissions = await Promise.all(citizens.map((name, i) => request('forms/submit/pd', name, {
+            scenarioAnswers: assignments[i].answers,
             irlAge: '25', irlName: 'Test Player', icName: name, backstory: 'Character ' + name,
             whyJoinPD: 'Community', matchOfForce: 'Proportionate', ruleBreakers: 'Report', unprofessional: 'Review'
         })));
@@ -175,6 +184,8 @@ async function exerciseRoutes(t, engine, env) {
     });
 
     await t.test('malformed input and live analysis use the actual middleware stack', async () => {
+        await expect(401, 'forms/prompts/whitelist', 'signedOut');
+        await expect(400, 'forms/prompts/quiz', 'applicant');
         await expect(401, 'analysis', 'signedOut', { text: 'hi' });
         await expect(400, 'analysis', 'applicant', []);
         await expect(400, 'analysis', 'applicant', { text: ['invalid'] });
@@ -198,9 +209,11 @@ async function exerciseRoutes(t, engine, env) {
             const answers = Object.fromEntries(keys.map(key => [key, 'Synthetic response for ' + key]));
             const basics = name === 'staff' ? { age: '23', hours: '12' } :
                 { irlAge: '23', irlName: 'Test Player', icName: 'Test Character' };
-            const payload = { ...basics, ...answers, discordId: users.citizen.id };
+            const assignment = await scenarios(name, 'citizen');
+            const payload = { ...basics, ...answers, discordId: users.citizen.id, scenarioAnswers: assignment.answers };
             const endpoint = 'forms/submit/' + name;
-            await expect(403, endpoint, 'applicant', payload);
+            await expect(403, endpoint, 'applicant', { ...payload, scenarioAnswers: (await scenarios(name, 'applicant')).answers });
+            await expect(400, endpoint, 'citizen', { ...payload, scenarioAnswers: { unexpected: 'No' } });
             const responses = await Promise.all([request(endpoint, 'citizen', payload), request(endpoint, 'citizen', payload)]);
             assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
             const path = 'management/' + name;
@@ -208,8 +221,9 @@ async function exerciseRoutes(t, engine, env) {
             if (name !== 'pd') await expect(403, path, 'lead');
             const rows = await expect(200, path, manager);
             const saved = rows.find(row => row.discord_id === users.citizen.id);
-            assert.deepEqual(JSON.parse(saved.responses), answers);
-            assert.deepEqual(Object.keys(JSON.parse(saved.originality)).sort(), [...keys].sort());
+            const stored = { ...answers, ...assignment.stored };
+            assert.deepEqual(JSON.parse(saved.responses), stored);
+            assert.deepEqual(Object.keys(JSON.parse(saved.originality)).sort(), Object.keys(stored).sort());
             const review = path + '/' + saved.id;
             await expect(200, review, manager, { status: 'rejected', reason: 'test feedback' }, 'PUT');
             await expect(409, review, manager, { status: 'approved' }, 'PUT');
@@ -246,7 +260,9 @@ async function exerciseRoutes(t, engine, env) {
     });
 
     await t.test('written whitelist persists originality and atomically records one audited decision', async () => {
+        const assignment = await scenarios('whitelist', 'applicant');
         const payload = {
+            scenarioAnswers: assignment.answers,
             characterName: 'Sample Character', irlName: 'Test Player', characterAge: '22', irlAge: '23',
             backstory: 'The new library needed readers and our local community had many stories left to share. '.repeat(15),
             questions: { foundUs: 'Discord', experience: 'I have acted in community theatre.' },
@@ -259,6 +275,8 @@ async function exerciseRoutes(t, engine, env) {
         const rows = await expect(200, 'applications', 'reviewer');
         const saved = rows.find(row => row.discordId === users.applicant.id);
         const report = JSON.parse(saved.originality);
+        assert.deepEqual(JSON.parse(saved.questions), { ...payload.questions, ...assignment.stored });
+        for (const prompt of Object.keys(assignment.stored)) assert.ok(report[prompt].words > 0);
         assert.ok(report.backstory.words >= 200 && report.experience.words > 0);
         const path = 'applications/' + saved.id;
         const review = await expect(200, path, 'reviewer', { status: 'approved' }, 'PUT');

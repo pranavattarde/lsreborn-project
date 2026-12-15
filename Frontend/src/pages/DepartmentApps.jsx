@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
+import { useScenarioQuestions } from './useScenarioQuestions';
+import ScenarioQuestions from '../components/ScenarioQuestions';
 import AIQualityHUD from '../components/AIQualityHUD';
 import Card from '../components/Card';
 import { Loader2, CheckCircle2 } from 'lucide-react';
@@ -40,11 +42,11 @@ import { Loader2, CheckCircle2 } from 'lucide-react';
         </div>
     );
 
-    const SubmitButton = ({ loading, color = 'bg-blue-600' }) => (
+    const SubmitButton = ({ loading, ready, color = 'bg-blue-600' }) => (
         <button
             type="submit"
-            disabled={loading}
-            className={`w-full ${color} hover:brightness-110 text-white font-medium py-3 rounded-lg transition-all duration-200 flex items-center justify-center gap-2 ${loading ? 'opacity-50 cursor-not-allowed' : ''}`}
+            disabled={loading || !ready}
+            className={`w-full ${color} hover:brightness-110 text-white font-medium py-3 rounded-lg transition-all duration-200 flex items-center justify-center gap-2 ${loading || !ready ? 'opacity-50 cursor-not-allowed' : ''}`}
         >
             {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Submit Application'}
         </button>
@@ -52,6 +54,9 @@ import { Loader2, CheckCircle2 } from 'lucide-react';
 
 const DepartmentForm = ({ type, user }) => {
     const [formData, setFormData] = useApplicationDraft(user.id, type);
+    const scenarios = useScenarioQuestions(user.id, type, formData.scenarioAnswers);
+    const scenarioFields = <ScenarioQuestions assignment={scenarios}
+        onChange={scenarioAnswers => setFormData({ ...formData, scenarioAnswers })} />;
     const [loading, setLoading] = useState(false);
     const [success, setSuccess] = useState(false);
     const [error, setError] = useState(null);
@@ -85,6 +90,7 @@ const DepartmentForm = ({ type, user }) => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (loading || success || !scenarios.ready) return;
         setLoading(true);
         setError(null);
         setSuccess(false);
@@ -96,7 +102,7 @@ const DepartmentForm = ({ type, user }) => {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${getAuthToken()}`
                 },
-                body: JSON.stringify(formData)
+                body: JSON.stringify({ ...formData, scenarioAnswers: scenarios.answers })
             });
 
             const data = await res.json();
@@ -159,7 +165,8 @@ const DepartmentForm = ({ type, user }) => {
                         <TextArea formData={formData} label="How would you handle rule breakers?" name="ruleBreakers" onChange={handleChange} />
                         <TextArea formData={formData} label="What actions should we take if you fail as a Cop?" name="unprofessional" onChange={handleChange} />
 
-                        <SubmitButton loading={loading} color="bg-blue-600" />
+                        {scenarioFields}
+                        <SubmitButton loading={loading} ready={scenarios.ready} color="bg-blue-600" />
                     </form>
                 </Card>
             </div>
@@ -195,7 +202,8 @@ const DepartmentForm = ({ type, user }) => {
                         <TextArea formData={formData} label="How do you prioritize multiple patients?" name="emsPriority" onChange={handleChange} />
                         <TextArea formData={formData} label="What does CPR stand for?" name="emsCPR" onChange={handleChange} />
 
-                        <SubmitButton loading={loading} color="bg-rose-600" />
+                        {scenarioFields}
+                        <SubmitButton loading={loading} ready={scenarios.ready} color="bg-rose-600" />
                     </form>
                 </Card>
             </div>
@@ -232,6 +240,7 @@ const DepartmentForm = ({ type, user }) => {
                         <TextArea formData={formData} label="Player accuses another without proof. What do you do?" name="accusation" onChange={handleChange} />
                         <TextArea formData={formData} label="You see staff abusing powers. What's your response?" name="abuse" onChange={handleChange} />
 
+                        {scenarioFields}
                         <div className="space-y-2 p-4 bg-purple-900/10 rounded-lg">
                             <p className="text-slate-300 text-sm font-medium">Agreements</p>
                             <label className="flex items-center gap-2 text-slate-400 text-sm">
@@ -244,7 +253,7 @@ const DepartmentForm = ({ type, user }) => {
                             </label>
                         </div>
 
-                        <SubmitButton loading={loading} color="bg-purple-600" />
+                        <SubmitButton loading={loading} ready={scenarios.ready} color="bg-purple-600" />
                     </form>
                 </Card>
             </div>

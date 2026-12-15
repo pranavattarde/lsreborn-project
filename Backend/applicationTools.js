@@ -74,8 +74,9 @@ function role(id, roleId, method = 'PUT') {
     if (!roleId) return Promise.resolve(false);
     return discord('/guilds/' + guild() + '/members/' + id + '/roles/' + roleId, method);
 }
-function notify(channel, content) {
-    return channel ? discord('/channels/' + channel + '/messages', 'POST', { content }) : Promise.resolve(false);
+function notify(channel, content, nonce) {
+    const body = nonce ? { content, nonce, enforce_nonce: true } : { content };
+    return channel ? discord('/channels/' + channel + '/messages', 'POST', body) : Promise.resolve(false);
 }
 const whitelistRole = process.env.WHITELISTED_ROLE_ID || '1322674155107127458';
 module.exports = { age, fail, field, submit, notify, role, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser };

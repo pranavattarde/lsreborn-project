@@ -28,9 +28,9 @@ export function ReviewAnswers({ answers, originality, labels }) {
     if (!data || typeof data !== 'object') return <p className="text-slate-400">Answers are unavailable.</p>;
     return <div className="space-y-4">{Object.entries(data).map(([key, value]) =>
         typeof value === 'string' && <section key={key} className="rounded-xl border border-slate-700 bg-slate-900/60 p-4">
-            <h4 className="text-sm font-semibold text-cyan-300">{labels[key] || key}</h4>
+            <h4 className="text-sm font-semibold text-cyan-300 break-words">{Object.hasOwn(labels, key) ? labels[key] : key}</h4>
             <p className="text-sm text-slate-200 mt-2 whitespace-pre-wrap break-words">{value}</p>
-            <Originality report={reports?.[key]} />
+            <Originality report={reports && Object.hasOwn(reports, key) ? reports[key] : null} />
         </section>)}
         {!reports && <p className="text-sm text-slate-400">No originality report was saved for this submission.</p>}
     </div>;

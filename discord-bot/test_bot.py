@@ -40,6 +40,37 @@ class DatabaseConnections(unittest.TestCase):
         self.assertIs(config["cursorclass"], bot.pymysql.cursors.DictCursor)
         self.pg.connect.assert_not_called()
 
+    def test_unix_socket_skips_tls_and_does_not_fall_back_to_tcp(self):
+        os.environ.update(DB_HOST="localhost", DB_SOCKET_PATH="/run/mysqld/mysqld.sock",
+                          DB_SSL_CA_PATH="missing.pem", NODE_ENV="production")
+        self.mysql.side_effect = OSError("socket unavailable")
+        with patch.object(bot.os, "name", "posix"), patch.object(bot.ssl, "create_default_context") as context:
+            with self.assertRaisesRegex(OSError, "socket unavailable"):
+                bot.db_connect()
+        self.mysql.assert_called_once()
+        config = self.mysql.call_args.kwargs
+        self.assertEqual(config["unix_socket"], "/run/mysqld/mysqld.sock")
+        self.assertNotIn("host", config)
+        self.assertNotIn("port", config)
+        self.assertIsNone(config["ssl"])
+        context.assert_not_called()
+        self.pg.connect.assert_not_called()
+
+    def test_invalid_or_remote_socket_settings_are_rejected_before_connecting(self):
+        for engine, host, path in [
+            ("mysql", "db.example.test", "/run/mysql.sock"),
+            ("postgres", "localhost", "/run/mysql.sock"),
+            ("mysql", "localhost", "relative.sock"),
+            ("mysql", "localhost", "//remote/share.sock"),
+            ("mysql", "localhost", "/run/../mysql.sock"),
+        ]:
+            with self.subTest(engine=engine, host=host, path=path), patch.object(bot.os, "name", "posix"):
+                os.environ.update(DB_ENGINE=engine, DB_HOST=host, DB_SOCKET_PATH=path)
+                with self.assertRaisesRegex(RuntimeError, "DB_SOCKET_PATH"):
+                    bot.db_connect()
+        self.mysql.assert_not_called()
+        self.pg.connect.assert_not_called()
+
     def test_postgres_verifies_hostname_and_certificate_with_dictionary_rows(self):
         os.environ.update(DB_ENGINE="postgres", DB_PORT="15432", DB_SSL_CA_PATH="trusted.pem")
         bot.db_connect()

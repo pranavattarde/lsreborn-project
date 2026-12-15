@@ -4,6 +4,7 @@ const { decisionChannel } = require('../discordReadiness');
 const { isAuthenticated } = require('../middleware/auth');
 const { recordAudit } = require('../audit');
 const { transaction } = require('../operations');
+const { scenarioResponses } = require('../applicationBank');
 const { report } = require('../originality/analyze');
 const { age, field, fail, submit, notify, role, whitelistRole, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
 
@@ -22,13 +23,17 @@ router.post('/', async (req, res) => {
     const name = field(body.characterName, 'a character name', 100);
     const story = field(body.backstory, 'a backstory', 12000);
     if (story.split(/\s+/).length < 200) fail(400, 'Your backstory needs at least 200 words.');
+    const scenarios = scenarioResponses('whitelist', req.user.id, body.scenarioAnswers);
     const questions = {
         foundUs: field(body.questions?.foundUs, 'how you found us', 500),
-        experience: field(body.questions?.experience, 'previous RP experience')
+        experience: field(body.questions?.experience, 'previous RP experience'),
+        ...scenarios
     };
+    const serialized = JSON.stringify(questions);
+    if (!db.isPostgres && Buffer.byteLength(serialized) > 65535) fail(400, 'Please shorten your written responses.');
     const premium = Number(req.user.roles.includes(process.env.PREMIUM_APPLICANT_ROLE_ID));
     const values = [req.user.id, name, age(body.characterAge), story, field(body.irlName, 'your name', 100),
-        age(body.irlAge), JSON.stringify(questions), premium, report({ backstory: story, experience: questions.experience })];
+        age(body.irlAge), serialized, premium, report({ backstory: story, experience: questions.experience, ...scenarios })];
     await submit(req.user, 'whitelist', 'form', conn => conn.query(
         "INSERT INTO applications (discordId,characterName,characterAge,backstory,irlName,irlAge,questions,isPremium,originality,status,notified) VALUES (?,?,?,?,?,?,?,?,?,'pending',0)", values));
     await notify(process.env.LOG_CHANNEL_ID, 'New written whitelist application from <@' + req.user.id + '>.');
@@ -57,7 +62,7 @@ router.put('/:id', staff, async (req, res) => {
     if (process.env.WAITING_FOR_APPROVAL_ROLE_ID) actions.push(role(discordId, process.env.WAITING_FOR_APPROVAL_ROLE_ID, 'DELETE'));
     const synced = (await Promise.all(actions)).every(Boolean);
     const delivered = synced && await notify(decisionChannel(),
-        'Whitelist application ' + status + ' for <@' + discordId + '>.');
+        'Whitelist application ' + status + ' for <@' + discordId + '>.', 'lsr-' + id + '-' + status);
     if (!delivered) {
         // The bot retries idempotent role updates and notification on its next poll.
         await db.query('UPDATE applications SET notified=0 WHERE id=? AND status=?', [id,status]);

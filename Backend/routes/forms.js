@@ -1,9 +1,10 @@
 const router = require('express').Router();
-const { randomInt, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const db = require('../db');
 const { decisionChannel } = require('../discordReadiness');
 const { isAuthenticated } = require('../middleware/auth');
 const { initializeForms } = require('../schema');
+const { promptsFor, scenarioResponses, createQuiz } = require('../applicationBank');
 const { report } = require('../originality/analyze');
 const { field, age, fail, submit, role, notify, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
 const sqlQuizExpiry = sqlNow + (db.isPostgres ? " + INTERVAL '1 hour'" : ' + INTERVAL 1 HOUR');
@@ -30,6 +31,7 @@ const QUIZ_POOL = [
     { q: "Can you drive off road in a supercar?", a: "No, that is NVL/Powergaming", wrong: ["Yes", "Slowly", "If escaping"] }
 ];
 
+const quiz = createQuiz(QUIZ_POOL);
 const departments = {
     pd: ['backstory', 'whyJoinPD', 'matchOfForce', 'ruleBreakers', 'unprofessional'],
     ems: ['emsIntro', 'emsRole', 'emsResp', 'emsScene', 'emsPriority', 'emsCPR'],
@@ -49,22 +51,21 @@ router.get('/status/:type', async (req, res) => {
     res.json({ status: app?.status || null });
 });
 
-function shuffle(values) {
-    const result = [...values];
-    for (let i = result.length - 1; i > 0; i--) {
-        const j = randomInt(i + 1);
-        [result[i],result[j]] = [result[j],result[i]];
-    }
-    return result;
-}
+router.get('/prompts/:type', (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ questions: promptsFor(req.params.type, req.user.id) });
+});
 
 router.get('/quiz', async (req, res) => {
     const attempt = await submit(req.user, 'whitelist', 'quiz', async conn => {
         // submit() already holds this player's lock. New attempts must not
         // acquire a gap lock in the same index range as another new player.
         const [[active]] = await conn.query(`SELECT attempt_id, prompts FROM quiz_attempts WHERE discord_id=? AND score IS NULL AND expires_at > ${sqlNow}`, [req.user.id]);
-        if (active) return { attemptId: active.attempt_id, questions: JSON.parse(active.prompts) };
-        const questions = shuffle(QUIZ_POOL).slice(0,15).map(q => ({question:q.q,options:shuffle([q.a,...q.wrong])}));
+        if (active) {
+            const questions = JSON.parse(active.prompts);
+            if (quiz.current(questions)) return { attemptId: active.attempt_id, questions };
+        }
+        const questions = quiz.draw();
         const attemptId = randomUUID();
         const serialized = JSON.stringify(questions);
         await conn.query(`INSERT INTO quiz_attempts (discord_id,attempt_id,prompts,expires_at)
@@ -84,13 +85,7 @@ router.post('/submit/whitelist', async (req, res) => {
         const [[attempt]] = await conn.query(`SELECT prompts FROM quiz_attempts WHERE discord_id=? AND attempt_id=?
             AND score IS NULL AND expires_at > ${sqlNow} FOR UPDATE`, [id,attemptId]);
         if (!attempt) fail(409, 'This quiz expired or was already submitted. Reopen the application center.');
-        const entries = new Map(answers.map(a => [a?.question, a?.answer]));
-        let score = 0;
-        for (const { question, options } of JSON.parse(attempt.prompts)) {
-            const answer = entries.get(question);
-            if (!options.includes(answer)) fail(400, 'Submit exactly one valid answer per question.');
-            if (QUIZ_POOL.find(item => item.q === question)?.a === answer) score++;
-        }
+        const score = quiz.score(JSON.parse(attempt.prompts), answers);
         await conn.query('UPDATE quiz_attempts SET score=? WHERE discord_id=?', [score,id]);
         let applicationId;
         if (score >= 12 && !req.user.isAdmin) {
@@ -120,7 +115,10 @@ router.post('/submit/whitelist', async (req, res) => {
 for (const [type, keys] of Object.entries(departments)) {
     router.post('/submit/' + type, async (req, res) => {
         const b = req.body;
-        const answers = Object.fromEntries(keys.map(key => [key, field(b[key],key)]));
+        const answers = {
+            ...Object.fromEntries(keys.map(key => [key, field(b[key],key)])),
+            ...scenarioResponses(type, req.user.id, b.scenarioAnswers)
+        };
         const columns = { discord_id: req.user.id, irl_age: age(type === 'staff' ? b.age : b.irlAge), status: 'pending',
             responses: JSON.stringify(answers), originality: report(answers) };
         if (type !== 'staff') {

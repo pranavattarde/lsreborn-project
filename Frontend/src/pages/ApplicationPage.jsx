@@ -5,12 +5,15 @@ import AIQualityHUD from '../components/AIQualityHUD';
 import { Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
 import { getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
+import { useScenarioQuestions } from './useScenarioQuestions';
+import ScenarioQuestions from '../components/ScenarioQuestions';
 import DepartmentApp from './DepartmentApps';
 import QuizPage from './QuizPage';
 
 // Whitelist Form Application (Written Application UI)
 const WhitelistForm = ({ user }) => {
     const [formData, setFormData] = useApplicationDraft(user.id, 'whitelist');
+    const scenarios = useScenarioQuestions(user.id, 'whitelist', formData.scenarioAnswers);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(false);
@@ -18,7 +21,7 @@ const WhitelistForm = ({ user }) => {
     const handleChange = e => setFormData({ ...formData, [e.target.name]: e.target.value });
     const handleSubmit = async e => {
         e.preventDefault();
-        if (loading || success) return;
+        if (loading || success || !scenarios.ready) return;
         setLoading(true);
         setError(null);
         // Client-side validation for word count
@@ -32,6 +35,7 @@ const WhitelistForm = ({ user }) => {
 
         const payload = {
             ...formData,
+            scenarioAnswers: scenarios.answers,
             questions: {
                 foundUs: formData.foundUs || "",
                 experience: formData.experience || ""
@@ -115,10 +119,12 @@ const WhitelistForm = ({ user }) => {
                 </div>
 
                 <AIQualityHUD inputText={formData.experience || ''} />
+                <ScenarioQuestions assignment={scenarios}
+                    onChange={scenarioAnswers => setFormData({ ...formData, scenarioAnswers })} />
                 <button
                     type="submit"
-                    disabled={success || loading}
-                    className={`w-full py-3 px-6 rounded-lg font-medium text-white transition-all flex items-center justify-center gap-2 ${success || loading ? 'bg-slate-700 cursor-not-allowed opacity-50' : 'bg-cyan-600 hover:opacity-90'
+                    disabled={success || loading || !scenarios.ready}
+                    className={`w-full py-3 px-6 rounded-lg font-medium text-white transition-all flex items-center justify-center gap-2 ${success || loading || !scenarios.ready ? 'bg-slate-700 cursor-not-allowed opacity-50' : 'bg-cyan-600 hover:opacity-90'
                         }`}
                 >
                     {loading ? (
@@ -283,7 +289,7 @@ const ApplicationPage = ({ user, setPage }) => {
 
     // 3. Written Whitelist Form Routing
     if (pageType === 'form') {
-        return <WhitelistForm user={user} />;
+        return <WhitelistForm key={user.id} user={user} />;
     }
 
     // 4. MAIN HUB RENDER
