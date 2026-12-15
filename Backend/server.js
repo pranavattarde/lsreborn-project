@@ -112,6 +112,11 @@ if (require.main === module) {
     const server = app.listen(Number(process.env.PORT || 3001), () => {
         console.log('LSReborn API listening');
         void initialize();
+        if (process.env.RENDER === 'true') {
+            require('./discordReadiness').checkBot()
+                .then(result => console.info('[BOT] Read-only check:', result))
+                .catch(() => console.warn('[BOT] Read-only check unavailable'));
+        }
     });
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
         server.close(() => stop().catch(() => { process.exitCode = 1; }));

@@ -1,4 +1,5 @@
 const { transaction } = require('./operations');
+const { botToken, guild } = require('./discordReadiness');
 const db = require('./db');
 
 // PostgreSQL stores these instants as TIMESTAMPTZ. MySQL DATETIME is UTC.
@@ -56,7 +57,7 @@ async function submit(user, type, mode, save) {
 }
 
 async function discord(path, method, body) {
-    const token = (process.env.ACTIVE_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '').trim().replace(/^Bot\s+/i, '');
+    const token = botToken();
     if (!token) return false;
     try {
         const res = await fetch('https://discord.com/api/v10' + path, {
@@ -71,8 +72,7 @@ async function discord(path, method, body) {
 }
 function role(id, roleId, method = 'PUT') {
     if (!roleId) return Promise.resolve(false);
-    const guild = process.env.ACTIVE_GUILD_ID || process.env.GUILD_ID || '1322660458888695818';
-    return discord('/guilds/' + guild + '/members/' + id + '/roles/' + roleId, method);
+    return discord('/guilds/' + guild() + '/members/' + id + '/roles/' + roleId, method);
 }
 function notify(channel, content) {
     return channel ? discord('/channels/' + channel + '/messages', 'POST', { content }) : Promise.resolve(false);

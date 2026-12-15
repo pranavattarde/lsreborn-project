@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { decisionChannel } = require('../discordReadiness');
 const { isAuthenticated } = require('../middleware/auth');
 const { recordAudit } = require('../audit');
 const { transaction } = require('../operations');
@@ -55,7 +56,7 @@ router.put('/:id', staff, async (req, res) => {
     if (approved || process.env.COOLDOWN_ROLE_ID) actions.push(role(discordId, approved ? whitelistRole : process.env.COOLDOWN_ROLE_ID));
     if (process.env.WAITING_FOR_APPROVAL_ROLE_ID) actions.push(role(discordId, process.env.WAITING_FOR_APPROVAL_ROLE_ID, 'DELETE'));
     const synced = (await Promise.all(actions)).every(Boolean);
-    const delivered = synced && await notify(process.env.TARGET_CHANNEL_ID || process.env.LOG_CHANNEL_ID,
+    const delivered = synced && await notify(decisionChannel(),
         'Whitelist application ' + status + ' for <@' + discordId + '>.');
     if (!delivered) {
         // The bot retries idempotent role updates and notification on its next poll.

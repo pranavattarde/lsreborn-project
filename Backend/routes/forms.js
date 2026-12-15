@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { randomInt, randomUUID } = require('node:crypto');
 const db = require('../db');
+const { decisionChannel } = require('../discordReadiness');
 const { isAuthenticated } = require('../middleware/auth');
 const { initializeForms } = require('../schema');
 const { report } = require('../originality/analyze');
@@ -109,7 +110,7 @@ router.post('/submit/whitelist', async (req, res) => {
         if (!granted) await db.query('UPDATE applications SET notified=0 WHERE id=?', [applicationId]);
         else await db.query('UPDATE quiz_attempts SET granted=1 WHERE discord_id=? AND attempt_id=?', [id,attemptId]);
     }
-    await notify(process.env.TARGET_CHANNEL_ID || process.env.LOG_CHANNEL_ID,
+    await notify(decisionChannel(),
         'Whitelist quiz for <@' + id + '> scored ' + score + '/15. ' + (passed ? (granted ? 'Whitelisted.' : 'Role delivery pending.') : 'Cooldown started.'));
     res.json({ passed, score, total, granted, message: passed ?
         (granted ? 'You passed and received the whitelist role.' : 'You passed. Discord role delivery is pending. Contact staff if it does not appear.') :
