@@ -55,6 +55,14 @@ async function initializeForms() {
     await db.query(`INSERT ${pg ? '' : 'IGNORE '}INTO form_settings (form_name, is_open, type) VALUES
         ('whitelist', 1, 'quiz'), ('pd', 1, 'form'), ('ems', 1, 'form'), ('staff', 1, 'form')
         ${pg ? 'ON CONFLICT (form_name) DO NOTHING' : ''}`);
+    // Server admission is independent of the stored whitelist method and switches.
+    // Only seed on first boot. A reconnect must never undo an administrator's choice.
+    await db.query(`CREATE TABLE IF NOT EXISTS server_settings (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        server_mode VARCHAR(16) NOT NULL CHECK (server_mode IN ('allowlisted', 'whitelisted'))
+    )${engine}`);
+    await db.query(`INSERT ${pg ? '' : 'IGNORE '}INTO server_settings (id, server_mode)
+        VALUES (1, 'allowlisted') ${pg ? 'ON CONFLICT (id) DO NOTHING' : ''}`);
     await db.query(`CREATE TABLE IF NOT EXISTS quiz_attempts (
         discord_id VARCHAR(32) PRIMARY KEY, attempt_id CHAR(36) NOT NULL, prompts TEXT NOT NULL,
         expires_at ${instant} NOT NULL, score SMALLINT NULL, granted ${flag} DEFAULT 0

@@ -10,6 +10,34 @@ const { isAuthenticated } = require('../middleware/auth');
 
 const challenge = verifier => createHash('sha256').update(verifier).digest('base64url');
 
+test('only current Discord membership grants the exact allowlist role, independently of whitelist and staff', async t => {
+    const { loadUser } = require('../auth/discord');
+    const keys = ['MASTER_ADMIN_ID','ALLOWLISTED_ROLE_ID','WHITELISTED_ROLE_ID','STAFF_ROLE_ID','LSR_ADMIN_ROLE_ID'];
+    for (const key of keys) {
+        const old = process.env[key];
+        delete process.env[key];
+        t.after(() => { if (old == null) delete process.env[key]; else process.env[key] = old; });
+    }
+    const member = { profile: { id: '33454', username: 'Test' }, accessToken: 'test' };
+    let roles = ['1322673719000305744'];
+    t.mock.method(global, 'fetch', async () => roles ? Response.json({ roles }) : new Response(null, {status:404}));
+    const eligible = await loadUser(member);
+    assert.equal(eligible.isAllowlisted, true);
+    assert.equal(eligible.isWhitelisted, false);
+    assert.equal(eligible.isStaff || eligible.isAdmin || eligible.isPDLead || eligible.isEMSLead, false);
+    roles = ['1322673719000305745'];
+    assert.equal((await loadUser(member)).isAllowlisted, false);
+    roles = ['1322674155107127458'];
+    const whitelisted = await loadUser(member);
+    assert.equal(whitelisted.isAllowlisted, false);
+    assert.equal(whitelisted.isWhitelisted, true);
+    roles = null;
+    const departed = await loadUser(member);
+    assert.equal(departed.inGuild || departed.isAllowlisted, false);
+    process.env.MASTER_ADMIN_ID = member.profile.id;
+    assert.equal((await loadUser(member)).isAllowlisted, false);
+});
+
 test('private concurrency signal needs two distinct current members with recent activity', async () => {
     let now = 100000;
     const reports = [];

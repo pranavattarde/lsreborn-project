@@ -18,6 +18,7 @@ function permissions(profile, roles, member) {
     const has = (name, fallback) => master || roles.includes(process.env[name]?.trim() || fallback);
     return {
         ...profile, roles, inGuild: member || master,
+        isAllowlisted: member && roles.includes(process.env.ALLOWLISTED_ROLE_ID?.trim() || '1322673719000305744'),
         isWhitelisted: has('WHITELISTED_ROLE_ID', '1322674155107127458'),
         isStaff: has('STAFF_ROLE_ID', '1330603132094386238'),
         isAdmin: has('LSR_ADMIN_ROLE_ID', '1323071939476066344'),

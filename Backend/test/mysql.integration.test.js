@@ -57,9 +57,11 @@ async function exerciseRoutes(t, engine, env) {
     });
     const users = {
         admin: account('1', { isAdmin: true }), reviewer: account('2', { isStaff: true }),
-        citizen: account('3', { isWhitelisted: true }), lead: account('4', { isPDLead: true }),
-        applicant: account('5'), quiz: account('6'), retry: account('7'),
-        premium: account('8', { isWhitelisted: true, roles: ['102'] })
+        citizen: account('3', { isWhitelisted: true, isAllowlisted: false }), lead: account('4', { isPDLead: true }),
+        applicant: account('5', { isWhitelisted: false, isAllowlisted: false }), quiz: account('6'), retry: account('7'),
+        premium: account('8', { isWhitelisted: true, roles: ['102'] }),
+        allowlisted: account('9', { isAllowlisted: true, isWhitelisted: false }),
+        outsideGuild: account('10', { inGuild: false, isAllowlisted: true, isWhitelisted: false })
     };
     const applicants = Array.from({ length: 30 }, (_, i) => 'applicant' + i);
     const citizens = Array.from({ length: 30 }, (_, i) => 'citizen' + i);
@@ -81,12 +83,15 @@ async function exerciseRoutes(t, engine, env) {
     shuffle.mock.restore();
     const queue = require('../routes/queue');
     const db = require('../db');
+    const { initializeForms } = require('../schema');
+    const { promptsFor } = require('../applicationBank');
     const server = app.listen(0, '127.0.0.1');
-    let originalSettings, clock;
+    let originalSettings, originalMode, clock;
     t.after(async () => {
         await new Promise(resolve => server.close(resolve));
         try {
             if (originalSettings) {
+                if (originalMode) await db.query('UPDATE server_settings SET server_mode=? WHERE id=1', [originalMode]);
                 for (const setting of originalSettings) {
                     await db.query('UPDATE form_settings SET is_open=?, type=? WHERE form_name=?',
                         [setting.is_open, setting.type, setting.form_name]);
@@ -117,7 +122,7 @@ async function exerciseRoutes(t, engine, env) {
     }
     async function expect(status, ...args) {
         const result = await request(...args);
-        assert.equal(result.status, status, args[0] + ' returned ' + result.status + ' ' + (result.data.message || ''));
+        assert.equal(result.status, status, args[0] + ' as ' + args[1] + ' returned ' + result.status + ' ' + (result.data.message || ''));
         return result.data;
     }
     async function scenarios(type, user) {
@@ -127,6 +132,47 @@ async function exerciseRoutes(t, engine, env) {
         const answers = Object.fromEntries(questions.map(({id}) => [id, 'Fixture answer to ' + id]));
         return { answers, stored: Object.fromEntries(questions.map(({id,prompt}) => [prompt,answers[id]])) };
     }
+    function quizPayload(attempt, index) {
+        return {
+            attemptId: attempt.attemptId,
+            answers: attempt.questions.map(({ question, options }) => ({ question, answer: options[index] }))
+        };
+    }
+    function writtenPayload(scenarioAnswers) {
+        return {
+            scenarioAnswers,
+            characterName: 'Sample Character', irlName: 'Test Player', characterAge: '22', irlAge: '23',
+            backstory: 'The new library needed readers and our local community had many stories left to share. '.repeat(15),
+            questions: { foundUs: 'Discord', experience: 'I have acted in community theatre.' },
+            originality: {backstory:{words:1,aiStyle:0,overlap:100}}
+        };
+    }
+    const toggle = (formName, isOpen) => expect(200, 'management/settings/toggle', 'admin', { formName, isOpen });
+    const setWhitelistType = type => expect(200, 'management/settings/whitelist/switch', 'admin', { type });
+    const modePath = 'management/settings/server-mode';
+    const setServerMode = serverMode => expect(200, modePath, 'admin', { serverMode });
+    async function checkSettings(serverMode, { configuredOpen = true, type = 'quiz', pd = true } = {}) {
+        const whitelist = serverMode === 'whitelisted' && configuredOpen;
+        assert.deepEqual(await expect(200, 'forms/availability', 'signedOut'), {
+            serverMode, whitelist, pd, ems: true, staff: true
+        });
+        const settings = await expect(200, 'forms/all-status', 'applicant');
+        const management = await expect(200, 'management/settings', 'admin');
+        for (const [name, value] of Object.entries({ whitelist, pd, ems: true, staff: true })) {
+            for (const row of [settings[name], management.find(item => item.form_name === name)]) {
+                assert.equal(row.is_open, Number(value), name + ' availability');
+                assert.equal(row.type, name === 'whitelist' ? type : 'form', name + ' type');
+                if (name === 'whitelist') {
+                    assert.equal(row.serverMode, serverMode);
+                    assert.equal(row.configuredOpen, configuredOpen);
+                }
+            }
+        }
+        const [stored] = await db.query("SELECT is_open, type FROM form_settings WHERE form_name='whitelist'");
+        assert.deepEqual(stored, [{ is_open: Number(configuredOpen), type }]);
+        const [modes] = await db.query('SELECT id, server_mode FROM server_settings');
+        assert.deepEqual(modes, [{ id: 1, server_mode: serverMode }]);
+    }
 
     assert.equal(Boolean(db.isPostgres), postgres, 'Database adapter must match the requested engine');
     const [[target]] = await db.query(postgres
@@ -134,13 +180,110 @@ async function exerciseRoutes(t, engine, env) {
         : 'SELECT DATABASE() AS dbname');
     assert.equal(target.dbname, 'lsr_test');
     if (postgres) assert.ok(['127.0.0.1', '::ffff:127.0.0.1'].includes(target.dbhost), 'PostgreSQL must be local');
+    const [existing] = await db.query("SELECT 1 FROM information_schema.tables WHERE table_name='form_settings' AND table_schema=" +
+        (postgres ? 'current_schema()' : 'DATABASE()'));
     await initialize();
     await queue.stop(); // Explicit ticks below avoid timers making tests nondeterministic.
     assert.equal((await client(base + '/readyz')).status, 200);
     const [[active]] = await db.query('SELECT COUNT(*) AS n FROM queue_waiting');
     assert.equal(active.n, 0, 'Use a dedicated test database with no other players waiting.');
     [originalSettings] = await db.query('SELECT form_name,is_open,type FROM form_settings');
+    const [[savedMode]] = await db.query('SELECT server_mode FROM server_settings WHERE id=1');
+    originalMode = savedMode.server_mode;
     [[clock]] = await db.query('SELECT next_grant FROM queue_clock WHERE id=1');
+
+    await t.test('Allowlisted is the default without overwriting existing form settings on upgrade', async () => {
+        if (existing.length === 0) await checkSettings('allowlisted');
+        // Simulate existing staff choices from before the server mode was introduced.
+        await db.query("UPDATE form_settings SET is_open=CASE WHEN form_name IN ('whitelist','pd') THEN 0 ELSE 1 END, type='form'");
+        await db.query('DELETE FROM server_settings WHERE id=1');
+        await initializeForms();
+        await checkSettings('allowlisted', { configuredOpen: false, type: 'form', pd: false });
+    });
+
+    await t.test('only admins can switch server mode, preserving whitelist and independent department settings', async () => {
+        const change = { serverMode: 'whitelisted' };
+        await expect(401, modePath, 'signedOut', change);
+        for (const user of ['reviewer', 'lead', 'citizen', 'allowlisted', 'applicant']) {
+            await expect(403, modePath, user, { ...change, isAdmin: true });
+        }
+        for (const invalid of [{}, { serverMode: 'other' }, { serverMode: ['whitelisted'] }]) {
+            await expect(400, modePath, 'admin', invalid);
+        }
+        await expect(409, 'management/settings/toggle', 'admin', { formName: 'whitelist', isOpen: true });
+        await expect(409, 'management/settings/whitelist/switch', 'admin', { type: 'quiz' });
+        await checkSettings('allowlisted', { configuredOpen: false, type: 'form', pd: false });
+        await toggle('pd', true);
+        await checkSettings('allowlisted', { configuredOpen: false, type: 'form' });
+        await setServerMode('whitelisted');
+        await initializeForms();
+        await checkSettings('whitelisted', { configuredOpen: false, type: 'form' });
+        await toggle('whitelist', true);
+        await toggle('pd', false);
+        await setServerMode('allowlisted');
+        await initializeForms();
+        await checkSettings('allowlisted', { type: 'form', pd: false });
+        await setServerMode('whitelisted');
+        await checkSettings('whitelisted', { type: 'form', pd: false });
+        await toggle('pd', true);
+        await setWhitelistType('quiz');
+        await checkSettings('whitelisted');
+    });
+
+    await t.test('Allowlisted blocks all citizenship routes even for admins with valid attempts in either form type', async () => {
+        const people = ['applicant', 'admin'];
+        const entries = [];
+        for (const user of people) {
+            const attempt = await expect(200, 'forms/quiz', user);
+            const assignment = await scenarios('whitelist', user);
+            entries.push({ user, quiz: quizPayload(attempt, 0), written: writtenPayload(assignment.answers) });
+        }
+        for (const type of ['quiz', 'form']) {
+            if (type === 'form') await setWhitelistType(type);
+            await setServerMode('allowlisted');
+            await checkSettings('allowlisted', { type });
+            for (const { user, quiz, written } of entries) {
+                await expect(403, 'forms/quiz', user);
+                await expect(403, 'forms/prompts/whitelist', user);
+                await expect(403, 'forms/submit/whitelist', user, quiz);
+                await expect(403, 'applications', user, written);
+            }
+            await setServerMode('whitelisted');
+            await checkSettings('whitelisted', { type });
+        }
+        const userIds = people.map(user => users[user].id);
+        const [attempts] = await db.query('SELECT attempt_id, score FROM quiz_attempts WHERE discord_id IN (?,?)', userIds);
+        assert.deepEqual(attempts.map(row => row.attempt_id).sort(), entries.map(entry => entry.quiz.attemptId).sort());
+        assert.ok(attempts.every(row => row.score === null));
+        const [applications] = await db.query('SELECT id FROM applications WHERE discordId IN (?,?)', userIds);
+        assert.equal(applications.length, 0);
+        await expect(403, 'forms/quiz', 'applicant');
+        await expect(403, 'forms/submit/whitelist', 'applicant', entries[0].quiz);
+        await scenarios('whitelist', 'applicant');
+        await setWhitelistType('quiz');
+        await checkSettings('whitelisted');
+        for (const { user, quiz } of entries) {
+            assert.equal((await expect(200, 'forms/quiz', user)).attemptId, quiz.attemptId);
+        }
+    });
+
+    await t.test('Whitelisted allows admin practice while citizenship applications are manually closed', async () => {
+        await toggle('whitelist', false);
+        try {
+            await checkSettings('whitelisted', { configuredOpen: false });
+            await expect(403, 'forms/quiz', 'applicant');
+            await expect(403, 'forms/prompts/whitelist', 'applicant');
+            const attempt = await expect(200, 'forms/quiz', 'admin');
+            const practice = await expect(200, 'forms/submit/whitelist', 'admin', quizPayload(attempt, 0));
+            assert.equal(practice.passed, true);
+            const [rows] = await db.query('SELECT id FROM applications WHERE discordId=?', [users.admin.id]);
+            assert.equal(rows.length, 0);
+        } finally {
+            await toggle('whitelist', true);
+        }
+    });
+
+    await db.query("UPDATE server_settings SET server_mode='whitelisted' WHERE id=1");
     await db.query("UPDATE form_settings SET is_open=?, type=CASE WHEN form_name='whitelist' THEN 'quiz' ELSE 'form' END", [1]);
 
     await t.test('different players start quizzes concurrently and each retry gets its own saved attempt', async () => {
@@ -190,7 +333,12 @@ async function exerciseRoutes(t, engine, env) {
         await expect(400, 'analysis', 'applicant', []);
         await expect(400, 'analysis', 'applicant', { text: ['invalid'] });
         await expect(400, 'analysis', 'applicant', { text: 'a'.repeat(12001) });
-        await expect(400, 'applications', 'applicant', { characterName: {} });
+        await setWhitelistType('form');
+        try {
+            await expect(400, 'applications', 'applicant', { characterName: {} });
+        } finally {
+            await setWhitelistType('quiz');
+        }
         await expect(400, 'forms/submit/pd', 'citizen', {});
         const short = await expect(200, 'analysis', 'applicant', { text: 'Short sample' });
         assert.equal(short.aiStyle, null);
@@ -199,20 +347,77 @@ async function exerciseRoutes(t, engine, env) {
         assert.ok(result.sourceCount > 0 && Number.isFinite(result.overlap));
     });
 
-    await t.test('each department stores complete frontend answers and permits exactly one reviewer decision', async () => {
-        const fields = {
-            pd: ['backstory', 'whyJoinPD', 'matchOfForce', 'ruleBreakers', 'unprofessional'],
-            ems: ['emsIntro', 'emsRole', 'emsResp', 'emsScene', 'emsPriority', 'emsCPR'],
-            staff: ['experience', 'responsibilities', 'whyStaff', 'definitions', 'scenarios', 'accusation', 'abuse']
-        };
-        for (const [name, keys] of Object.entries(fields)) {
-            const answers = Object.fromEntries(keys.map(key => [key, 'Synthetic response for ' + key]));
-            const basics = name === 'staff' ? { age: '23', hours: '12' } :
-                { irlAge: '23', irlName: 'Test Player', icName: 'Test Character' };
+    const fields = {
+        pd: ['backstory', 'whyJoinPD', 'matchOfForce', 'ruleBreakers', 'unprofessional'],
+        ems: ['emsIntro', 'emsRole', 'emsResp', 'emsScene', 'emsPriority', 'emsCPR'],
+        staff: ['experience', 'responsibilities', 'whyStaff', 'definitions', 'scenarios', 'accusation', 'abuse']
+    };
+    function departmentForm(name, scenarioAnswers) {
+        const answers = Object.fromEntries(fields[name].map(key => [key, 'Synthetic response for ' + key]));
+        const basics = name === 'staff' ? { age: '23', hours: '12' } :
+            { irlAge: '23', irlName: 'Test Player', icName: 'Test Character' };
+        return { answers, payload: { ...basics, ...answers, scenarioAnswers } };
+    }
+
+    await t.test('allowlisted members lose department access immediately in Whitelisted mode and never gain staff permissions', async () => {
+        await setServerMode('allowlisted');
+        try {
+            await checkSettings('allowlisted');
+            const pendingForms = {};
+            for (const name of Object.keys(fields)) {
+                const prompts = 'forms/prompts/' + name;
+                const submit = 'forms/submit/' + name;
+                await expect(403, prompts + '?isAllowlisted=true&isWhitelisted=true', 'applicant');
+                for (const user of ['applicant', 'outsideGuild']) {
+                    await expect(403, prompts, user);
+                    // Valid answers for this identity prevent a validation failure from masking an authorization bug.
+                    const assigned = promptsFor(name, users[user].id);
+                    const answers = Object.fromEntries(assigned.map(({id}) => [id, 'Fixture answer to ' + id]));
+                    await expect(403, submit, user, {
+                        ...departmentForm(name, answers).payload, discordId: users.allowlisted.id,
+                        inGuild: true, isAllowlisted: true, isWhitelisted: true, isStaff: true, isAdmin: true
+                    });
+                }
+                assert.equal((await expect(200, 'forms/status/' + name, 'applicant')).status, null);
+                const assignment = await scenarios(name, 'allowlisted');
+                pendingForms[name] = departmentForm(name, assignment.answers).payload;
+            }
+            await setServerMode('whitelisted');
+            await checkSettings('whitelisted');
+            for (const [name, payload] of Object.entries(pendingForms)) {
+                await expect(403, 'forms/prompts/' + name, 'allowlisted');
+                await expect(403, 'forms/submit/' + name, 'allowlisted', {
+                    ...payload, serverMode: 'allowlisted', isWhitelisted: true
+                });
+                assert.equal((await expect(200, 'forms/status/' + name, 'allowlisted')).status, null);
+            }
+            await setServerMode('allowlisted');
+            await toggle('pd', false);
+            await checkSettings('allowlisted', { pd: false });
+            await expect(403, 'forms/prompts/pd', 'allowlisted');
+            await expect(403, 'forms/submit/pd', 'allowlisted', pendingForms.pd);
+            await scenarios('ems', 'allowlisted');
+            await toggle('pd', true);
+            for (const [name, payload] of Object.entries(pendingForms)) {
+                await expect(201, 'forms/submit/' + name, 'allowlisted', payload);
+                assert.equal((await expect(200, 'forms/status/' + name, 'allowlisted')).status, 'pending');
+                await expect(403, 'management/' + name, 'allowlisted');
+            }
+            for (const path of ['applications', 'management/settings', 'management/audit']) {
+                await expect(403, path, 'allowlisted');
+            }
+            await expect(403, 'management/settings/toggle', 'allowlisted', { formName: 'whitelist', isOpen: true });
+            await checkSettings('allowlisted');
+        } finally {
+            await setServerMode('whitelisted');
+        }
+    });
+
+    await t.test('whitelisted members can apply to each department and reviewers can record exactly one decision', async () => {
+        for (const name of Object.keys(fields)) {
             const assignment = await scenarios(name, 'citizen');
-            const payload = { ...basics, ...answers, discordId: users.citizen.id, scenarioAnswers: assignment.answers };
+            const { payload, answers } = departmentForm(name, assignment.answers);
             const endpoint = 'forms/submit/' + name;
-            await expect(403, endpoint, 'applicant', { ...payload, scenarioAnswers: (await scenarios(name, 'applicant')).answers });
             await expect(400, endpoint, 'citizen', { ...payload, scenarioAnswers: { unexpected: 'No' } });
             const responses = await Promise.all([request(endpoint, 'citizen', payload), request(endpoint, 'citizen', payload)]);
             assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
@@ -225,6 +430,7 @@ async function exerciseRoutes(t, engine, env) {
             assert.deepEqual(JSON.parse(saved.responses), stored);
             assert.deepEqual(Object.keys(JSON.parse(saved.originality)).sort(), Object.keys(stored).sort());
             const review = path + '/' + saved.id;
+            await expect(403, review, 'allowlisted', { status: 'approved' }, 'PUT');
             await expect(200, review, manager, { status: 'rejected', reason: 'test feedback' }, 'PUT');
             await expect(409, review, manager, { status: 'approved' }, 'PUT');
             const after = (await expect(200, path, manager)).find(row => row.id === saved.id);
@@ -240,11 +446,7 @@ async function exerciseRoutes(t, engine, env) {
         const again = await expect(200, 'forms/quiz', 'quiz');
         assert.deepEqual(first, again);
         assert.equal(first.questions.length, 15);
-        const payload = (attempt, index) => ({
-            attemptId: attempt.attemptId,
-            answers: attempt.questions.map(({ question, options }) => ({ question, answer: options[index] }))
-        });
-        const correct = payload(first, 0);
+        const correct = quizPayload(first, 0);
         await expect(409, submit, 'retry', correct);
         await expect(400, submit, 'quiz', { ...correct, answers: Array(15).fill(correct.answers[0]) });
         const passed = await expect(200, submit, 'quiz', correct);
@@ -253,7 +455,7 @@ async function exerciseRoutes(t, engine, env) {
         assert.equal(passed.granted, false);
         await expect(409, submit, 'quiz', correct);
         await expect(409, 'forms/quiz', 'quiz');
-        const failed = await expect(200, submit, 'retry', payload(await expect(200, 'forms/quiz', 'retry'), 1));
+        const failed = await expect(200, submit, 'retry', quizPayload(await expect(200, 'forms/quiz', 'retry'), 1));
         assert.equal(failed.score, 0);
         assert.equal(failed.passed, false);
         await expect(403, 'forms/quiz', 'retry');
@@ -261,15 +463,9 @@ async function exerciseRoutes(t, engine, env) {
 
     await t.test('written whitelist persists originality and atomically records one audited decision', async () => {
         const assignment = await scenarios('whitelist', 'applicant');
-        const payload = {
-            scenarioAnswers: assignment.answers,
-            characterName: 'Sample Character', irlName: 'Test Player', characterAge: '22', irlAge: '23',
-            backstory: 'The new library needed readers and our local community had many stories left to share. '.repeat(15),
-            questions: { foundUs: 'Discord', experience: 'I have acted in community theatre.' },
-            originality: {backstory:{words:1,aiStyle:0,overlap:100}}
-        };
+        const payload = writtenPayload(assignment.answers);
         await expect(403, 'applications', 'applicant', payload);
-        await expect(200, 'management/settings/whitelist/switch', 'admin', { type: 'form' });
+        await setWhitelistType('form');
         await expect(201, 'applications', 'applicant', payload);
         await expect(409, 'applications', 'applicant', payload);
         const rows = await expect(200, 'applications', 'reviewer');

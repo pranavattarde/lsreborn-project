@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import AIQualityHUD from '../components/AIQualityHUD';
-import { ArrowLeft, Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUpRight, BadgeCheck, Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
 import { getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
 import { useScenarioQuestions } from './useScenarioQuestions';
@@ -143,29 +143,111 @@ const WhitelistForm = ({ user, onBack }) => {
 };
 
 
-const ApplicationPage = ({ user, setPage }) => {
-    const [statuses, setStatuses] = useState({
-        whitelist: { is_open: 0, type: 'quiz' },
-        pd: { is_open: 0 },
-        ems: { is_open: 0 },
-        staff: { is_open: 0 }
-    });
+const departments = [
+    { id: 'pd', title: 'Police Department', icon: Siren, action: 'Apply for LSPD',
+        description: 'Join the LSPD and patrol Los Santos with a partner.' },
+    { id: 'ems', title: 'Emergency Medical Services', icon: HeartPulse, action: 'Apply for EMS',
+        description: 'Respond to calls and care for patients with EMS.' },
+    { id: 'staff', title: 'Staff Team', icon: UserCog, action: 'Apply for Staff',
+        description: 'Help new players, review reports and keep scenes fair.' }
+];
+
+const isOpen = status => status?.is_open === true || Number(status?.is_open) === 1;
+
+const usesAllowlist = whitelist => whitelist.serverMode === 'allowlisted';
+
+function BackToApplications({ setPage }) {
+    useEffect(() => {
+        setPage('apply', { replace: true });
+    }, [setPage]);
+    return null;
+}
+
+function WhitelistCard({ alreadyWhitelisted, pending, open, writtenMode, startApplication }) {
+    const available = open && !alreadyWhitelisted && !pending;
+    let title = writtenMode ? 'Start Form' : 'Start Exam';
+    let message = 'Start your first character and get whitelisted.';
+    if (alreadyWhitelisted) {
+        title = 'Already Whitelisted';
+        message = 'You are already a citizen of Los Santos.';
+    } else if (pending) {
+        title = 'Application Pending';
+        message = 'Your application is currently pending review.';
+    } else if (!open) {
+        title = 'Applications Closed';
+        message = 'Citizenship applications are currently closed for review.';
+    }
+
+    return (
+        <Card className="citizenship-card">
+            <div>
+                <div className="citizenship-label">
+                    {alreadyWhitelisted ? <BadgeCheck size={23} /> : open ? <BrainCircuit size={23} /> : <LockKeyhole size={21} />}
+                    Citizenship
+                </div>
+                <h2>Citizenship Application</h2>
+                <p>{message}</p>
+            </div>
+            <AnimatedButton className={available ? 'bg-cyan-600' : 'bg-gray-600'} disabled={!available} onClick={startApplication}>
+                {title}
+            </AnimatedButton>
+        </Card>
+    );
+}
+
+function AllowlistCard({ isCitizen, hasForms, focusDepartment }) {
+    return (
+        <Card className="citizenship-card">
+            <div>
+                <div className="citizenship-label">
+                    {isCitizen ? <BadgeCheck size={23} /> : <LockKeyhole size={21} />}
+                    Citizenship
+                </div>
+                {isCitizen ? (
+                    <>
+                        <h2>You’re already an eligible citizen of LSR.</h2>
+                        <p>Open <strong>FiveM</strong>, search for <strong>LSReborn</strong>, then select <strong>Connect</strong>.</p>
+                    </>
+                ) : (
+                    <>
+                        <h2>Citizenship applications are temporarily paused.</h2>
+                        <p>Check your roles in the LSReborn Discord. If you’re missing the Allowlisted role, contact staff there.</p>
+                    </>
+                )}
+            </div>
+            {!isCitizen ? (
+                <a href={import.meta.env.VITE_DISCORD_INVITE || 'https://discord.gg/5C8xvCC66x'}
+                    className="apply-btn" target="_blank" rel="noopener noreferrer">
+                    Open Discord <ArrowUpRight size={18} />
+                </a>
+            ) : hasForms ? (
+                <AnimatedButton className="bg-cyan-600" onClick={focusDepartment}>
+                    View department forms <ArrowDown size={18} />
+                </AnimatedButton>
+            ) : <span className="text-gray-400">No department forms available right now.</span>}
+        </Card>
+    );
+}
+
+const ApplicationPage = ({ user, setPage, directPage, children }) => {
+    const [statuses, setStatuses] = useState(null);
+    const tiles = useRef(null);
     const [showWritten, setShowWritten] = useState(false);
     const [loadingStatus, setLoadingStatus] = useState(true);
     const [userAppStatus, setUserAppStatus] = useState(null);
 
     const [statusError, setStatusError] = useState(false);
     const [retry, setRetry] = useState(0);
-    const isWhitelisted = Boolean(user?.isWhitelisted);
+    const inGuild = user?.inGuild === true;
+    const isWhitelisted = inGuild && user.isWhitelisted === true;
     const isAdmin = Boolean(user?.isAdmin);
+    const needsWhitelist = inGuild && (!isWhitelisted || isAdmin);
 
     // Check if user has PD or EMS role to disable the buttons
-    const hasDeptRoles = Array.isArray(user?.roles) && (user?.roles?.includes(import.meta.env.VITE_SALE_ROLE_ID || "1409962915091578920") || user?.roles?.includes(import.meta.env.VITE_EMS_ROLE_ID || "1409963165751574618"));
-
-    const canApplyJobs = isWhitelisted || isAdmin || user.isStaff;
-
-    // Helper to check if a specific form is open
-    const isFormOpen = (name) => statuses[name]?.is_open || isAdmin;
+    const hasDeptRoles = Array.isArray(user?.roles) && (
+        user.roles.includes(import.meta.env.VITE_POLICE_ROLE_ID || import.meta.env.VITE_SALE_ROLE_ID || '1409962915091578920') ||
+        user.roles.includes(import.meta.env.VITE_EMS_ROLE_ID || '1409963165751574618')
+    );
 
     useEffect(() => {
         const controller = new AbortController();
@@ -179,15 +261,31 @@ const ApplicationPage = ({ user, setPage }) => {
             if (!res.ok) throw new Error();
             return res.json();
         };
-        Promise.all([load('all-status'), load('status/whitelist')]).then(([current, own]) => {
+        load('all-status').then(async current => {
+            const whitelist = current?.whitelist;
+            if (!whitelist || !['allowlisted', 'whitelisted'].includes(whitelist.serverMode ?? 'whitelisted')) throw new Error();
+            const checkApplicant = !directPage || (directPage === 'quiz' && (isAdmin || whitelist.type === 'quiz'));
+            if (checkApplicant && !usesAllowlist(whitelist) && !['quiz', 'form'].includes(whitelist.type)) throw new Error();
+            const own = checkApplicant && !usesAllowlist(whitelist) && needsWhitelist && (isAdmin || isOpen(whitelist))
+                ? await load('status/whitelist') : null;
             if (!controller.signal.aborted) {
                 setStatuses(current);
-                setUserAppStatus(own.status);
+                setUserAppStatus(own?.status ?? null);
             }
         }).catch(() => { if (!controller.signal.aborted) setStatusError(true); })
             .finally(() => { if (!controller.signal.aborted) setLoadingStatus(false); });
         return () => controller.abort();
-    }, [user?.id, retry]);
+    }, [user?.id, needsWhitelist, isAdmin, directPage, retry]);
+
+    useEffect(() => {
+        // Refresh the hub without remounting an in-progress form or quiz.
+        if (directPage || showWritten) return;
+        const refresh = () => {
+            if (document.visibilityState === 'visible') setRetry(n => n + 1);
+        };
+        document.addEventListener('visibilitychange', refresh);
+        return () => document.removeEventListener('visibilitychange', refresh);
+    }, [directPage, showWritten]);
 
     const backToHub = useCallback(() => {
         setShowWritten(false);
@@ -195,89 +293,39 @@ const ApplicationPage = ({ user, setPage }) => {
         window.scrollTo(0, 0);
     }, []);
 
-    const wlStatus = statuses.whitelist;
-    const canApplyWhitelist = userAppStatus !== 'pending' && (isAdmin || (!isWhitelisted && wlStatus?.is_open));
-    const handleWhitelistClick = () => {
-        if (!canApplyWhitelist || !wlStatus) return;
-        if (wlStatus.type === 'quiz') {
-            setPage('quiz');
-        } else if (wlStatus.type === 'form') {
-            setShowWritten(true);
-            window.scrollTo(0, 0);
-        }
-    };
-
-    // --- APP LIST CONFIG ---
-    const apps = [
-        {
-            id: 'whitelist',
-            title: 'Citizenship Application',
-            icon: BrainCircuit,
-            color: 'text-cyan-400',
-            borderColor: 'border-cyan-500/50',
-            desc: isWhitelisted && !isAdmin
-                ? 'You are already a citizen of Los Santos.'
-                : (userAppStatus === 'pending'
-                    ? 'Your application is currently pending review.'
-                    : ((statuses.whitelist?.is_open || isAdmin)
-                        ? 'Start your first character and get whitelisted.'
-                        : 'Currently closed for review.')),
-            action: handleWhitelistClick,
-            // Locked if closed AND not admin AND not whitelisted (if whitelisted, we just disable button, not lock with keyhole)
-            locked: (!statuses.whitelist?.is_open && !isAdmin && !isWhitelisted && userAppStatus !== 'pending'),
-            btnText: (isWhitelisted && !isAdmin) ? 'Already Whitelisted' : (userAppStatus === 'pending' ? 'Application Pending' : (statuses.whitelist?.type === 'quiz' ? 'Start Exam' : 'Start Form')),
-            // Disable if: (Whitelisted & not admin) OR (Closed & not admin) OR (Pending)
-            disabled: !canApplyWhitelist
-        },
-        {
-            id: 'pd',
-            title: 'Police Department',
-            icon: Siren,
-            color: 'text-blue-500',
-            borderColor: 'border-blue-500/50',
-            desc: isFormOpen('pd') ? 'Join the LSPD and patrol Los Santos with a partner.' : 'Applications are currently closed.',
-            action: () => setPage('apply-pd'),
-            locked: !canApplyJobs, // Locked if not whitelisted
-            btnText: !isFormOpen('pd') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for LSPD'),
-            disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('pd') || !canApplyJobs
-        },
-        {
-            id: 'ems',
-            title: 'Emergency Medical Services',
-            icon: HeartPulse,
-            color: 'text-red-500',
-            borderColor: 'border-red-500/50',
-            desc: isFormOpen('ems') ? 'Respond to calls and care for patients with EMS.' : 'Applications are currently closed.',
-            action: () => setPage('apply-ems'),
-            locked: !canApplyJobs, // Locked if not whitelisted
-            btnText: !isFormOpen('ems') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for EMS'),
-            disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('ems') || !canApplyJobs
-        },
-        {
-            id: 'staff',
-            title: 'Staff Team',
-            icon: UserCog,
-            color: 'text-purple-500',
-            borderColor: 'border-purple-500/50',
-            desc: isFormOpen('staff') ? 'Help new players, review reports and keep scenes fair.' : 'Applications are currently closed.',
-            action: () => setPage('apply-staff'),
-            locked: !canApplyJobs, // Locked if not whitelisted
-            btnText: !isFormOpen('staff') ? 'Closed' : 'Apply for Staff',
-            disabled: !isFormOpen('staff') || !canApplyJobs
-        }
-    ];
-
-
     if (loadingStatus) {
         return <div className="text-center text-cyan-400 pt-20 animate-pulse">Loading Application Status...</div>;
     }
 
-    if (statusError || !['quiz', 'form'].includes(statuses.whitelist?.type)) return <Card className="max-w-lg mx-auto text-center space-y-5">
-        <p role="alert" className="text-slate-200">Application status is temporarily unavailable. If your session expired, sign in again.</p>
-        <AnimatedButton onClick={() => setRetry(n => n + 1)}>Retry</AnimatedButton>
-    </Card>;
+    if (statusError || !statuses) {
+        return <Card className="max-w-lg mx-auto text-center space-y-5">
+            <p role="alert" className="text-slate-200">Application status is temporarily unavailable. If your session expired, sign in again.</p>
+            <AnimatedButton onClick={() => setRetry(n => n + 1)}>Retry</AnimatedButton>
+        </Card>;
+    }
 
-    if (showWritten && statuses.whitelist.type === 'form' && canApplyWhitelist) {
+    const allowlistedMode = usesAllowlist(statuses.whitelist);
+    const isCitizen = isWhitelisted || (allowlistedMode && inGuild && user.isAllowlisted === true);
+    const canApplyJobs = inGuild && (isCitizen || isAdmin || user.isStaff);
+    const whitelistOpen = !allowlistedMode && (isAdmin || isOpen(statuses.whitelist));
+    const pending = userAppStatus === 'pending';
+    const canApplyWhitelist = whitelistOpen && needsWhitelist && !pending;
+    const writtenMode = statuses.whitelist.type === 'form';
+
+    const forms = departments.map(dept => {
+        const open = isAdmin || isOpen(statuses[dept.id]);
+        const conflict = dept.id !== 'staff' && hasDeptRoles && !isAdmin;
+        return { ...dept, open, conflict, available: canApplyJobs && open && !conflict };
+    });
+
+    if (directPage) {
+        const permitted = directPage === 'quiz'
+            ? canApplyWhitelist && (isAdmin || statuses.whitelist.type === 'quiz')
+            : forms.some(form => directPage === 'apply-' + form.id && form.available);
+        return permitted ? children : <BackToApplications setPage={setPage} />;
+    }
+
+    if (showWritten && writtenMode && canApplyWhitelist) {
         return (
             <div className="form-view">
                 <button type="button" className="crumb w-full" onClick={backToHub}>
@@ -288,52 +336,52 @@ const ApplicationPage = ({ user, setPage }) => {
         );
     }
 
+    const startApplication = () => {
+        if (!canApplyWhitelist) return;
+        if (!writtenMode) return setPage('quiz');
+        setShowWritten(true);
+        window.scrollTo(0, 0);
+    };
+
+    const focusDepartment = () => {
+        const first = tiles.current?.querySelector('.department-card button:enabled');
+        if (!first) return;
+        first.focus({ preventScroll: true });
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        first.closest('.department-card').scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' });
+    };
+
     return (
         <div className="animate-fade-in max-w-7xl mx-auto px-4 py-10">
             <div className="text-center mb-12">
                 <h1 className="text-4xl font-bold text-white mb-4">Application <em>Center</em></h1>
-                <p className="text-gray-400 max-w-2xl mx-auto">
-                    Apply for citizenship or join a department once you’re whitelisted.
-                </p>
-                {(isAdmin) && (
-                    <p className="mt-4 text-sm text-yellow-400 border border-yellow-500/30 bg-yellow-500/10 inline-block px-4 py-1 rounded-full">
-                        Admin Mode: Recurring Applications Enabled
-                    </p>
-                )}
+                <p className="text-gray-400 max-w-2xl mx-auto">Check your citizenship status and explore department openings.</p>
             </div>
 
-            {/* Main Application Grid */}
-            <div className="app-tiles grid md:grid-cols-2 gap-8">
-                {apps.map((app) => (
-                    <Card key={app.id} className={`hover:border-opacity-100 transition-all duration-300 group border-l-4 ${app.borderColor}`}>
-                        <div className="flex items-start justify-between">
-                            <div className="flex-1">
-                                <div className="flex items-center gap-3 mb-3">
-                                    <app.icon className={`w-8 h-8 ${app.color}`} />
-                                    <h3 className="text-2xl font-bold text-white group-hover:text-cyan-300 transition-colors">{app.title}</h3>
-                                </div>
-                                <p className="text-gray-400 mb-6 min-h-[3rem]">{app.desc}</p>
-
-                                {app.locked && !isAdmin ? (
-                                    <div className="flex items-center gap-2 text-gray-500 bg-gray-800/50 p-3 rounded-lg w-fit">
-                                        <LockKeyhole size={18} />
-                                        <span className="text-sm font-medium">
-                                            {app.id === 'whitelist' && !statuses.whitelist?.is_open
-                                                ? 'Applications Closed'
-                                                : (app.id !== 'whitelist' && !isWhitelisted ? 'Citizenship Required' : 'Locked')}
-                                        </span>
-                                    </div>
-                                ) : (
-                                    <AnimatedButton
-                                        onClick={app.action}
-                                        className={`w-full sm:w-auto ${app.id === 'whitelist' && isWhitelisted && !isAdmin ? 'bg-green-600/50' : (app.disabled ? 'bg-gray-600' : 'bg-cyan-600')} ${app.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                        disabled={app.disabled}
-                                    >
-                                        {app.btnText}
-                                    </AnimatedButton>
-                                )}
-                            </div>
+            <div ref={tiles} className="app-tiles application-grid">
+                {allowlistedMode ? (
+                    <AllowlistCard isCitizen={isCitizen} hasForms={forms.some(form => form.available)} focusDepartment={focusDepartment} />
+                ) : (
+                    <WhitelistCard alreadyWhitelisted={isWhitelisted && !isAdmin} pending={pending} open={whitelistOpen}
+                        writtenMode={writtenMode} startApplication={startApplication} />
+                )}
+                {forms.map(({ id, title, icon: Icon, action, description, available, open, conflict }) => (
+                    <Card key={id} className="department-card group">
+                        <div className="flex items-center gap-3 mb-3">
+                            <Icon size={30} />
+                            <h3 className="font-bold text-white group-hover:text-cyan-300 transition-colors">{title}</h3>
                         </div>
+                        <p className="text-gray-400 mb-6">{open ? description : 'Applications are currently closed.'}</p>
+                        {canApplyJobs ? (
+                            <AnimatedButton onClick={() => setPage('apply-' + id)}
+                                className={available ? 'bg-cyan-600' : 'bg-gray-600'} disabled={!available}>
+                                {!open ? 'Closed' : conflict ? 'Already PD/EMS' : action}
+                            </AnimatedButton>
+                        ) : (
+                            <div className="flex items-center gap-2 text-gray-400 bg-gray-800/50 p-3 rounded-lg text-sm">
+                                <LockKeyhole size={18} /> Citizenship Required
+                            </div>
+                        )}
                     </Card>
                 ))}
             </div>

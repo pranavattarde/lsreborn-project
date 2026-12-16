@@ -6,9 +6,18 @@ const { isAuthenticated } = require('../middleware/auth');
 const { initializeForms } = require('../schema');
 const { promptsFor, scenarioResponses, createQuiz } = require('../applicationBank');
 const { report } = require('../originality/analyze');
-const { field, age, fail, submit, role, notify, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
+const { field, age, fail, submit, requireFormAccess, role, notify, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
+const { formSettings } = require('../formSettings');
 const sqlQuizExpiry = sqlNow + (db.isPostgres ? " + INTERVAL '1 hour'" : ' + INTERVAL 1 HOUR');
 router.initialize = initializeForms;
+// Public headline on Home. Never include a user's applications, questions or roles.
+router.get('/availability', async (req, res) => {
+    const rows = await formSettings();
+    const status = Object.fromEntries(rows.map(row => [row.form_name, row]));
+    res.set('Cache-Control', 'no-store');
+    res.json({serverMode: status.whitelist.serverMode, whitelist: Boolean(status.whitelist.is_open),
+        pd: Boolean(status.pd?.is_open), ems: Boolean(status.ems?.is_open), staff: Boolean(status.staff?.is_open)});
+});
 router.use(isAuthenticated);
 
 const QUIZ_POOL = [
@@ -39,7 +48,7 @@ const departments = {
 };
 
 router.get('/all-status', async (req, res) => {
-    const [rows] = await db.query('SELECT form_name, is_open, type FROM form_settings');
+    const rows = await formSettings();
     res.json(Object.fromEntries(rows.map(({form_name, ...status}) => [form_name,status])));
 });
 
@@ -51,7 +60,10 @@ router.get('/status/:type', async (req, res) => {
     res.json({ status: app?.status || null });
 });
 
-router.get('/prompts/:type', (req, res) => {
+router.get('/prompts/:type', async (req, res) => {
+    const { type } = req.params;
+    if (type !== 'whitelist' && !Object.hasOwn(departments, type)) fail(400, 'Invalid application type.');
+    await requireFormAccess(req.user, type);
     res.set('Cache-Control', 'private, no-store');
     res.json({ questions: promptsFor(req.params.type, req.user.id) });
 });
@@ -78,6 +90,7 @@ router.get('/quiz', async (req, res) => {
 });
 
 router.post('/submit/whitelist', async (req, res) => {
+    await requireFormAccess(req.user, 'whitelist', 'quiz');
     const { attemptId, answers } = req.body;
     if (typeof attemptId !== 'string' || !Array.isArray(answers) || answers.length !== 15) fail(400, 'Answer all 15 questions.');
     const id = req.user.id;
@@ -114,6 +127,7 @@ router.post('/submit/whitelist', async (req, res) => {
 
 for (const [type, keys] of Object.entries(departments)) {
     router.post('/submit/' + type, async (req, res) => {
+        await requireFormAccess(req.user, type, 'form');
         const b = req.body;
         const answers = {
             ...Object.fromEntries(keys.map(key => [key, field(b[key],key)])),

@@ -1,6 +1,7 @@
 const { transaction } = require('./operations');
 const { botToken, guild } = require('./discordReadiness');
 const db = require('./db');
+const { settingsQuery } = require('./formSettings');
 
 // PostgreSQL stores these instants as TIMESTAMPTZ. MySQL DATETIME is UTC.
 const sqlNow = db.isPostgres ? 'statement_timestamp()' : 'UTC_TIMESTAMP()';
@@ -23,18 +24,37 @@ function age(value) {
     }
     return Number(value);
 }
+function requireDepartmentAccess(user, type, serverMode) {
+    if (!user.inGuild) fail(403, 'Join the LSReborn Discord server first.');
+    if (user.isAdmin) return;
+    if (!user.isStaff && !user.isWhitelisted && !(serverMode === 'allowlisted' && user.isAllowlisted)) {
+        fail(403, serverMode === 'allowlisted'
+            ? 'An Allowlisted or Whitelisted Discord role is required to apply.' : 'Whitelist required.');
+    }
+    const roles = [process.env.POLICE_ROLE_ID || process.env.SALE_ROLE_ID || process.env.SALES_ROLE_ID || '1409962915091578920', process.env.EMS_ROLE_ID || '1409963165751574618'];
+    if (type !== 'staff' && roles.some(id => user.roles.includes(id))) fail(403, 'Already in PD or EMS.');
+}
+
+// Prompt reads and writes share the same access rules. Recheck under a row
+// lock when saving, in case an admin closes the form during an application.
+async function requireFormAccess(user, type, mode, connection) {
+    const [[setting]] = await (connection || db).query(
+        settingsQuery + ' WHERE f.form_name = ?' + (connection ? ' FOR SHARE' : ''), [type]);
+    if (!setting) fail(503, 'Application settings are temporarily unavailable.');
+    if (type === 'whitelist') {
+        if (setting.server_mode !== 'whitelisted') fail(403, 'Citizenship applications are temporarily paused.');
+        if (!user.isAdmin && user.isWhitelisted) fail(403, 'You are already whitelisted.');
+    } else {
+        requireDepartmentAccess(user, type, setting.server_mode);
+    }
+    if (!user.isAdmin && (!setting.is_open || (type === 'whitelist' && mode && setting.type !== mode))) {
+        fail(403, 'This form is unavailable. Please check the application center.');
+    }
+}
+
 async function submit(user, type, mode, save) {
     return transaction(async conn => {
-        const [[setting]] = await conn.query('SELECT is_open, type FROM form_settings WHERE form_name = ? FOR SHARE', [type]);
-        if (!setting || (!user.isAdmin && (!setting.is_open || (type === 'whitelist' && setting.type !== mode)))) {
-            fail(403, 'This form is unavailable. Please check the application center.');
-        }
-        if (!user.isAdmin && type !== 'whitelist') {
-            if (!user.isStaff && !user.isWhitelisted) fail(403, 'Whitelist required.');
-            const roles = [process.env.POLICE_ROLE_ID || process.env.SALE_ROLE_ID || process.env.SALES_ROLE_ID || '1409962915091578920', process.env.EMS_ROLE_ID || '1409963165751574618'];
-            if (type !== 'staff' && roles.some(id => user.roles.includes(id))) fail(403, 'Already in PD or EMS.');
-        }
-        if (!user.isAdmin && type === 'whitelist' && user.isWhitelisted) fail(403, 'You are already whitelisted.');
+        await requireFormAccess(user, type, mode, conn);
         // A row lock per Discord ID serializes parallel submissions by one person only.
         await conn.query(`INSERT INTO discord_users (discord_id, username) VALUES (?, ?) ${sqlUpdateUser} username = ?`,
             [user.id, user.username, user.username]);
@@ -79,4 +99,4 @@ function notify(channel, content, nonce) {
     return channel ? discord('/channels/' + channel + '/messages', 'POST', body) : Promise.resolve(false);
 }
 const whitelistRole = process.env.WHITELISTED_ROLE_ID || '1322674155107127458';
-module.exports = { age, fail, field, submit, notify, role, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser };
+module.exports = { age, fail, field, submit, requireFormAccess, notify, role, whitelistRole, sqlNow, sqlCooldown, sqlUpdateUser };

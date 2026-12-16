@@ -116,11 +116,12 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
 
-  const setPage = useCallback((destination) => {
+  const setPage = useCallback((destination, { replace = false } = {}) => {
     if (!pages.has(destination)) return;
     const path = destination === 'home' ? '/' : `/${destination}`;
     if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
+      if (replace) window.history.replaceState({}, '', path);
+      else window.history.pushState({}, '', path);
     }
     window.scrollTo({ top: 0, behavior: "instant" });
     updatePage(destination);
@@ -167,14 +168,15 @@ export default function App() {
     return () => { authAttempt.current += 1; };
   }, [checkAuthStatus]);
 
-  // Refresh active review permissions when returning to the tab or while
-  // reviewing. A role change must also unmount any private detail dialogs.
+  // Refresh Discord roles when members return to the portal. Recheck
+  // periodically during reviews to close revoked private detail dialogs.
   useEffect(() => {
-    if (!user?.id || !['dashboard', 'job-dashboard'].includes(page)) return;
+    const reviewing = ['dashboard', 'job-dashboard'].includes(page);
+    if (!user?.id || (!reviewing && page !== 'apply')) return;
     const verify = () => {
       if (document.visibilityState === 'visible') checkAuthStatus();
     };
-    const timer = setInterval(verify, 60_000);
+    const timer = reviewing ? setInterval(verify, 60_000) : null;
     document.addEventListener('visibilitychange', verify);
     return () => {
       clearInterval(timer);
@@ -256,6 +258,13 @@ export default function App() {
             <AnimatedButton onClick={() => setPage('home')} className="bg-gray-700">Return Home</AnimatedButton>
           </Card>
         </div>
+      );
+    }
+    if (isForm) {
+      return (
+        <ApplicationPage key={page} user={user} setPage={setPage} directPage={page}>
+          {pageMap[page]}
+        </ApplicationPage>
       );
     }
     return pageMap[page];

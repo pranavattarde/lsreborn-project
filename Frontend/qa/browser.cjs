@@ -29,10 +29,10 @@ const job={id:2,character_name:"Fixture Citizen",submitted_at:submittedAt,discor
 const session="T".repeat(43)
 const fixture={id:"110000000000000000",username:"Fixture",isAdmin:true,isStaff:true,isWhitelisted:false,inGuild:true,roles:[]}
 const questions=Array.from({length:15},(_,i)=>({question:"Question "+(i+1),options:["Yes","No"]}))
-const statuses={whitelist:{type:"form",is_open:1},pd:{is_open:1},staff:{is_open:1},ems:{is_open:1}}
 const errors=[], unknown=[],overflow=[]
 let browser,base
 async function run(width){
+ const statuses={whitelist:{type:"form",is_open:1,configuredOpen:true,serverMode:"whitelisted"},pd:{is_open:1},staff:{is_open:1},ems:{is_open:1}}
  const ctx=await browser.newContext({viewport:{width,height:880},deviceScaleFactor:1,serviceWorkers:"block",hasTouch:width<600})
  let user={...fixture}, joined=false, failDb=false, failQuiz=true, failPrompts=false, reversePrompts=false, emptyPrompts=false, posts=[]
  const trailerUrl="https://lsreborn.in/Media/lsreborn-v2.mp4"
@@ -51,6 +51,8 @@ async function run(width){
    if(url.origin==="https://www.youtube-nocookie.com")return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>Player</title>"})
    if(!p.startsWith("/api/"))return route.fulfill({status:200,body:"",headers})
    function send(json,status=200){return route.fulfill({json,status,headers})}
+   if(p==="/api/forms/availability")return send({serverMode:statuses.whitelist.serverMode,
+     ...Object.fromEntries(Object.entries(statuses).map(([key,value])=>[key,!!value.is_open]))})
    if(!["/api/status","/api/streams","/api/catalog"].includes(p)&&req.headers().authorization!=="Bearer "+session)errors.push([width,"missing session",p])
    if(req.method()==="POST")posts.push({p,json:req.postDataJSON()})
    if(p==="/api/auth/me")return send(user)
@@ -74,6 +76,13 @@ async function run(width){
    if(p==="/api/analysis")return send(req.postDataJSON().text.startsWith("My character would")?scenarioReport:reports)
    if(p==="/api/applications")return req.method()==="POST"?send({message:"Received."},201):send([app])
    if(p==="/api/management/settings")return send(Object.entries(statuses).map(([form_name,data])=>({form_name,...data})))
+   if(p==="/api/management/settings/server-mode"&&req.method()==="POST"){
+     const {serverMode}=req.postDataJSON()
+     if(!user.isAdmin)return send({},403)
+     statuses.whitelist.serverMode=serverMode
+     statuses.whitelist.is_open=Number(serverMode==="whitelisted"&&statuses.whitelist.configuredOpen)
+     return send({serverMode,success:true})
+   }
    if(p==="/api/management/audit")return send([])
    if(p.startsWith("/api/management/"))return send([job])
    unknown.push(p);return send({},404)
@@ -246,6 +255,7 @@ async function run(width){
  }
  user={...fixture,isAdmin:false,isStaff:false}
  await flow("quiz",async()=>{
+   statuses.whitelist.type="quiz"
    await go("/quiz",text("Question 1"))
    for(let i=1;i<=15;i++){await text("Question "+i).waitFor();await hit("Yes");await hit(i===15?"Submit Exam":"Next Question")}
    await page.getByText(/quiz service is temporarily busy/).waitFor()
@@ -268,6 +278,48 @@ async function run(width){
     await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")))
     await text("Restricted Access").waitFor()
     assert.equal(await page.locator("dialog[open]").count(),0)
+ })
+ await flow("server-mode",async()=>{
+   user={...fixture}
+   await go("/dashboard",button("Settings"))
+   await hit("Settings")
+   await hit("Allowlisted")
+   await page.locator('button[aria-label="Allowlisted"][aria-pressed="true"]').waitFor()
+   assert.equal(await button("Quiz").isDisabled(),true)
+   const member={...fixture,isAdmin:false,isStaff:false}
+   const allowlisted={...member,isAllowlisted:true,roles:["1322673719000305744"]}
+   const citizen=text("You’re already an eligible citizen of LSR.")
+   user=allowlisted
+   await go("/",page.getByRole("link",{name:"Department forms",exact:true}))
+   await go("/apply",citizen)
+   await page.getByText(/Open FiveM, search for LSReborn/).waitFor()
+   await hit("View department forms")
+   assert.equal(await button("Apply for LSPD").evaluate(el=>el===document.activeElement),true)
+   for(const name of ["Apply for LSPD","Apply for EMS","Apply for Staff"])assert.ok(await button(name).isEnabled())
+   await hit("Apply for LSPD")
+   await button("Submit Application").waitFor()
+   await go("/quiz",citizen)
+   assert.equal(new URL(page.url()).pathname,"/apply")
+   user=member
+   await go("/apply-ems",text("Citizenship applications are temporarily paused."))
+   assert.equal(new URL(page.url()).pathname,"/apply")
+   assert.equal(await button("Submit Application").count(),0)
+   user=allowlisted
+   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")))
+   await citizen.waitFor()
+   user={...member,isWhitelisted:true}
+   await go("/apply",citizen)
+   assert.ok(await button("Apply for Staff").isEnabled())
+   user={...fixture}
+   await go("/job-dashboard",button("Whitelist Config"))
+   await hit("Whitelist Config")
+   await hit("Whitelisted")
+   await page.locator('button[aria-label="Whitelisted"][aria-pressed="true"]').waitFor()
+   assert.deepEqual(posts.filter(x=>x.p==="/api/management/settings/server-mode").map(x=>x.json.serverMode),["allowlisted","whitelisted"])
+   user=allowlisted
+   await go("/apply-staff",button("Start Exam"))
+   assert.equal(new URL(page.url()).pathname,"/apply")
+   assert.equal(await button("Apply for Staff").count(),0)
  })
  await flow("cleanup",async()=>{
     user={...fixture}

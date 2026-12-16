@@ -247,3 +247,28 @@ a:focus-visible,button:focus-visible,[role=button]:focus-visible{outline:2px sol
 .account-id i{flex-shrink:0;overflow:hidden}
 .account-id b{overflow-wrap:anywhere}
 .night-menu .menu-settings button{color:var(--accent);font-weight:600;min-height:40px}
+
+/* Application Center */
+.route-apply .application-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.route-apply .citizenship-card{
+  grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:26px;
+  background:radial-gradient(ellipse at 12% -35%,#106a804a,transparent 68%),linear-gradient(112deg,#102536,#0d1824);
+  border-color:#27e0f746;border-left-color:var(--accent)
+}
+.route-apply .citizenship-label{display:flex;align-items:center;gap:9px;font:600 12px/1.5 var(--mono);letter-spacing:.11em;text-transform:uppercase;color:var(--accent)}
+.route-apply .citizenship-card h2{margin:14px 0 9px;color:var(--ink);font-size:clamp(24px,2.2vw,35px);line-height:1.13;font-weight:700;letter-spacing:-.035em;text-wrap:balance}
+.route-apply .citizenship-card p{margin:0;min-height:0;max-width:68ch;color:var(--muted);line-height:1.6}
+.route-apply .citizenship-card strong{color:var(--ink);font-weight:600}
+.route-apply .citizenship-card :is(.modern-button,.apply-btn){display:inline-flex;align-items:center;justify-content:center;gap:9px;flex:none;min-height:46px;padding:12px 19px;font-size:14px}
+.route-apply .citizenship-card :is(.modern-button,.apply-btn) svg{color:currentColor}
+.route-apply .department-card{display:flex;flex-direction:column;align-items:flex-start}
+.route-apply .department-card>:last-child{margin-top:auto}
+.route-apply .department-card button:focus{outline:2px solid var(--accent);outline-offset:4px}
+@media(max-width:960px){
+  .route-apply .application-grid{grid-template-columns:minmax(0,1fr)}
+  .route-apply .department-card p,.route-apply .department-card .mb-3{min-height:0}
+  .route-apply .citizenship-card{align-items:flex-start;flex-direction:column;gap:18px}
+}
+@media(max-width:560px){
+  .route-apply .application-grid :is(.modern-button,.apply-btn){width:100%}
+}

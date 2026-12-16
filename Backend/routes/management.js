@@ -3,6 +3,7 @@ const db = require('../db');
 const { isAuthenticated } = require('../middleware/auth');
 const { adminOnly, transaction } = require('../operations');
 const { initializeAudit, recordAudit } = require('../audit');
+const { formSettings } = require('../formSettings');
 
 router.initialize = () => initializeAudit(db);
 
@@ -23,12 +24,34 @@ router.get('/settings', async (req, res) => {
     if (!(isStaff || isAdmin || isPDLead || isEMSLead)) {
         return res.status(403).json({ message: 'Staff or department lead access required.' });
     }
-    const [rows] = await db.query('SELECT form_name, is_open, type FROM form_settings');
-    res.json(rows);
+    res.json(await formSettings());
 });
 
-async function applyChange(userId, sql, values, action) {
+router.post('/settings/server-mode', adminOnly, async (req, res) => {
+    const { serverMode } = req.body || {};
+    if (!['allowlisted', 'whitelisted'].includes(serverMode)) {
+        return res.status(400).json({ message: 'Choose Allowlisted or Whitelisted.' });
+    }
+    await transaction(async conn => {
+        const [[current]] = await conn.query('SELECT server_mode FROM server_settings WHERE id = 1 FOR UPDATE');
+        if (!current) throw new Error('Server settings unavailable.');
+        if (current.server_mode === serverMode) return;
+        await conn.query('UPDATE server_settings SET server_mode = ? WHERE id = 1', [serverMode]);
+        await recordAudit(conn, req.user.id, 'Server mode changed from ' + current.server_mode + ' to ' + serverMode);
+    });
+    res.json({ success: true, serverMode, message: 'Server mode updated to ' + serverMode + '.' });
+});
+
+async function applyChange(userId, sql, values, action, whitelist = false) {
     return transaction(async conn => {
+        if (whitelist) {
+            const [[current]] = await conn.query('SELECT server_mode FROM server_settings WHERE id = 1 FOR SHARE');
+            if (current?.server_mode !== 'whitelisted') {
+                throw Object.assign(new Error('Citizenship settings paused'), {
+                    status: 409, publicMessage: 'Switch to Whitelisted mode to change citizenship settings.'
+                });
+            }
+        }
         const [result] = await conn.query(sql, values);
         if (result.affectedRows === 0) return false;
         await recordAudit(conn, userId, action);
@@ -46,7 +69,7 @@ router.post('/settings/toggle', async (req, res) => {
     }
     const message = `Form ${formName} status updated to ${isOpen ? 'OPEN' : 'CLOSED'}`;
     const changed = await applyChange(req.user.id, 'UPDATE form_settings SET is_open = ? WHERE form_name = ?',
-        [Number(isOpen), formName], message);
+        [Number(isOpen), formName], message, formName === 'whitelist');
     if (!changed) return res.status(404).json({ message: 'Form settings are missing.' });
     res.json({ success: true, message });
 });
@@ -56,7 +79,7 @@ router.post('/settings/whitelist/switch', adminOnly, async (req, res) => {
     if (!['quiz', 'form'].includes(type)) return res.status(400).json({ message: 'Invalid type specified.' });
     const message = `Whitelist type switched to ${type.toUpperCase()}`;
     const changed = await applyChange(req.user.id, "UPDATE form_settings SET type = ? WHERE form_name = 'whitelist'",
-        [type], message);
+        [type], message, true);
     if (!changed) return res.status(404).json({ message: 'Whitelist settings are missing.' });
     res.json({ success: true, message });
 });

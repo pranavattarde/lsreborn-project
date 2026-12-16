@@ -9,7 +9,7 @@ const features=[
   [CarFront,'Custom Cars','Bring your build to a late-night meet. A conversation over an open bonnet might be the start of your next crew.'],
   [House,'Player Housing','Make a place your own, invite the neighbours over and give your character a life away from work.'],
   [Drama,'Illegal Jobs','Your character can take a risk for a quick payout. The consequences follow them long after the job ends.'],
-  [ShieldCheck,'Whitelisted PD','Apply to the police department, meet your partner and get to know the people on your beat.']
+  [ShieldCheck,'Police Department','Apply to the police department, meet your partner and get to know the people on your beat.']
 ]
 function Reveal({children,className}){
   const reduced=useReducedMotion()

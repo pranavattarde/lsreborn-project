@@ -1,4 +1,5 @@
 import React, {useRef, useState} from "react"
+import {useFormAvailability} from "./useFormAvailability"
 import {ArrowRight,ArrowUpRight,ArrowDown,Play,X} from "lucide-react"
 import {motion, useReducedMotion, useScroll, useTransform, AnimatePresence} from "framer-motion"
 import DialogPortal from "../components/DialogPortal"
@@ -39,6 +40,10 @@ function Trailer({close,position}){
 }
 export default function HomePage({setPage, onApplyClick, onQueueClick}){
   const [trailerOpen, setTrailerOpen] = useState(false)
+  const forms = useFormAvailability()
+  const applicationLabel = forms?.serverMode === 'whitelisted' && forms.whitelist ? 'Apply for whitelist'
+    : forms?.serverMode === 'allowlisted' && (forms.pd || forms.ems || forms.staff) ? 'Department forms'
+    : 'Applications'
   const position = useRef(0)
   const play = () => setTrailerOpen(true)
   const playFromStart = () => {
@@ -70,7 +75,7 @@ export default function HomePage({setPage, onApplyClick, onQueueClick}){
         <small><i/>India &nbsp; / &nbsp; FiveM roleplay</small>
         <h1>Your city.<br/><em>Your story.</em></h1>
         <div className="hero-actions">
-          <a {...linkTo('apply')} className="apply-btn">Apply for whitelist <ArrowUpRight size={20}/></a>
+          <a {...linkTo('apply')} className="apply-btn">{applicationLabel} <ArrowUpRight size={20}/></a>
           <button className="watch-btn" aria-haspopup="dialog" onClick={playFromStart}><i><Play size={13} fill="currentColor"/></i>Watch trailer</button>
         </div>
       </div>

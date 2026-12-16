@@ -5,6 +5,7 @@ import AnimatedButton from '../components/AnimatedButton';
 import { ShieldCheck, Crown, HeartPulse, Siren, Users } from 'lucide-react';
 
 import { getAuthToken } from '../auth';
+import { useFormAvailability } from './useFormAvailability';
 
 const endpoint = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '') + '/api/queue/';
 const configuredUrl = import.meta.env.VITE_FIVEM_CONNECT_URL || '';
@@ -41,6 +42,7 @@ const QueueCard = ({ title, icon: Icon, description, allowed, busy, onJoin }) =>
 );
 
 const QueuePage = ({ user }) => {
+    const availability = useFormAvailability();
     const [status, setStatus] = useState(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -119,7 +121,7 @@ const QueuePage = ({ user }) => {
         { type: 'pro', title: 'Pro Priority', icon: Crown, desc: "Good priority access." },
         { type: 'starter', title: 'Starter Priority', icon: Crown, desc: "Basic priority access." },
         { type: 'rookie', title: 'Rookie Priority', icon: Crown, desc: "Entry-level priority access." },
-        { type: 'normal', title: 'Normal', icon: Users, desc: "Standard queue for all civilians." },
+        { type: 'normal', title: 'Normal', icon: Users, desc: "Standard queue for whitelisted players." },
     ];
 
 
@@ -128,7 +130,11 @@ const QueuePage = ({ user }) => {
             <Card>
                 <h2 className="text-3xl font-bold text-cyan-400 mb-6 text-center">Join a <em>Queue</em></h2>
                 {actionError && <p role="alert" className="text-red-300">{actionError}</p>}
-                {!status.eligible?.length && <p className="mb-4 text-gray-300">Join the community Discord and complete whitelisting to unlock the civilian queue.</p>}
+                {!status.eligible?.length && <p className="mb-4 text-gray-300">{availability?.serverMode === 'whitelisted'
+                    ? 'Join the community Discord and complete whitelisting to unlock the civilian queue.'
+                    : availability?.serverMode === 'allowlisted' && user.inGuild && user.isAllowlisted
+                    ? 'You can join directly. Open FiveM, search for LSReborn, then select Connect.'
+                    : 'No queue is available for your current Discord roles. Check the Application Center for your citizenship status.'}</p>}
                 <div className="queue-grid grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6">
                     {queueData.map(q => (
                         <QueueCard

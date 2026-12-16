@@ -6,7 +6,7 @@ const { recordAudit } = require('../audit');
 const { transaction } = require('../operations');
 const { scenarioResponses } = require('../applicationBank');
 const { report } = require('../originality/analyze');
-const { age, field, fail, submit, notify, role, whitelistRole, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
+const { age, field, fail, submit, requireFormAccess, notify, role, whitelistRole, sqlCooldown, sqlUpdateUser } = require('../applicationTools');
 
 router.use(isAuthenticated);
 function staff(req, res, next) {
@@ -19,6 +19,7 @@ router.get('/', staff, async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
+    await requireFormAccess(req.user, 'whitelist', 'form');
     const body = req.body;
     const name = field(body.characterName, 'a character name', 100);
     const story = field(body.backstory, 'a backstory', 12000);

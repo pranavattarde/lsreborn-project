@@ -4,6 +4,7 @@ import { answerLabels } from '../answerLabels';
 import Card from '../../components/Card';
 import { getAuthToken } from '../../auth';
 import Modal from '../../components/Modal';
+import ServerModeControl from './ServerModeControl';
 import { ToggleLeft, ToggleRight, Loader2, Zap, User, Clock, Shield, Heart, FileText, Briefcase, CheckCircle, XCircle, AlertCircle, ChevronDown, Settings, Calendar, Disc } from 'lucide-react';
 
 const JobManagement = ({ user }) => {
@@ -25,11 +26,14 @@ const JobManagement = ({ user }) => {
     const showPD = user.isPDLead || user.isAdmin;
     const showEMS = user.isEMSLead || user.isAdmin;
     const showStaff = user.isAdmin;
+    const whitelistSetting = settings.whitelist;
+    const whitelistLocked = whitelistSetting?.serverMode !== 'whitelisted';
 
     const fetchSettings = async signal => {
         try {
             const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings`, {
-                headers: { Authorization: `Bearer ${getAuthToken()}` }, signal
+                headers: { Authorization: `Bearer ${getAuthToken()}` }, cache: 'no-store',
+                signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(75000)]) : AbortSignal.timeout(75000)
             });
             if (!res.ok) throw new Error();
             const data = await res.json();
@@ -98,6 +102,7 @@ const JobManagement = ({ user }) => {
     };
 
     const toggleFormStatus = async (formName, currentStatus) => {
+        if (loading || (formName === 'whitelist' && whitelistLocked)) return;
         // PERMISSION CHECK: Admin, OR specific Lead for their Department
         const canToggle = isAdmin ||
             (formName === 'pd' && user.isPDLead) ||
@@ -135,6 +140,7 @@ const JobManagement = ({ user }) => {
     };
 
     const switchWhitelistType = async (newType) => {
+        if (loading || whitelistLocked) return;
         if (!isAdmin) {
             setUIMessage("Error: Only Admins can switch whitelist type.");
             return;
@@ -164,7 +170,6 @@ const JobManagement = ({ user }) => {
     };
 
     const currentFormSetting = settings[activeTab] || { is_open: false };
-    const whitelistSetting = settings['whitelist'] || { is_open: false };
 
     // Determine if User can toggle CURRENT tab
     const canToggleCurrent = isAdmin || (activeTab === 'pd' && user.isPDLead) || (activeTab === 'ems' && user.isEMSLead);
@@ -197,7 +202,7 @@ const JobManagement = ({ user }) => {
                 </div>
 
                 {/* STATUS TOGGLE */}
-                {canToggleCurrent && settings[activeTab] && (
+                {activeTab !== 'whitelist' && canToggleCurrent && settings[activeTab] && (
                     <div className="flex flex-wrap items-center gap-2 bg-gray-900/50 p-2 rounded-lg border border-gray-700">
                         <span className="text-gray-400 text-xs uppercase font-bold tracking-wider px-2">Applications Status</span>
                         <button
@@ -224,17 +229,22 @@ const JobManagement = ({ user }) => {
             </div>
 
             {/* Special View for Whitelist Config Tab */}
+            {activeTab === 'whitelist' && isAdmin && (
+                <ServerModeControl isAdmin={isAdmin} setting={whitelistSetting} busy={loading} setBusy={setLoading}
+                    reload={() => { setUIMessage(''); return fetchSettings(); }} />
+            )}
             {activeTab === 'whitelist' && isAdmin && settings.whitelist && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-fade-in">
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 animate-fade-in">
                     <Card className="border-cyan-500/20 bg-gradient-to-br from-gray-900 to-cyan-900/10">
                         <h3 className="text-xl font-bold text-white mb-2 flex items-center gap-2"><ToggleRight className="text-cyan-400" /> Master Control</h3>
                         <p className="text-gray-400 text-sm mb-6">Global switch for the whitelist application system.</p>
 
-                        <div className="p-4 bg-black/30 rounded-lg border border-cyan-500/10 flex items-center justify-between">
+                        <div className="p-4 bg-black/30 rounded-lg border border-cyan-500/10 flex flex-wrap gap-3 items-center justify-between">
                             <span className="font-bold text-gray-300">Application Access</span>
                             <button
-                                disabled={loading} onClick={() => toggleFormStatus('whitelist', whitelistSetting.is_open)}
-                                className={`flex items-center gap-2 px-6 py-2 rounded-lg font-bold transition-all ${whitelistSetting.is_open ? 'bg-green-600 hover:bg-green-500 text-white shadow-lg shadow-green-900/30' : 'bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-900/30'}`}
+                                disabled={loading || whitelistLocked} onClick={() => toggleFormStatus('whitelist', whitelistSetting.is_open)}
+                                aria-label={whitelistSetting.is_open ? 'Close whitelist applications' : 'Open whitelist applications'}
+                                className={`flex items-center gap-2 px-6 py-2 rounded-lg font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed ${whitelistSetting.is_open ? 'bg-green-600 enabled:hover:bg-green-500 text-white shadow-lg shadow-green-900/30' : 'bg-red-600 enabled:hover:bg-red-500 text-white shadow-lg shadow-red-900/30'}`}
                             >
                                 {whitelistSetting.is_open ? 'ENABLED' : 'DISABLED'}
                             </button>
@@ -247,15 +257,15 @@ const JobManagement = ({ user }) => {
 
                         <div className="grid grid-cols-2 gap-4">
                             <button
-                                disabled={loading} onClick={() => switchWhitelistType('quiz')}
-                                className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all ${whitelistSetting.type === 'quiz' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:bg-gray-800'}`}
+                                disabled={loading || whitelistLocked} aria-pressed={whitelistSetting.type === 'quiz'} onClick={() => switchWhitelistType('quiz')}
+                                className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${whitelistSetting.type === 'quiz' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 enabled:hover:bg-gray-800'}`}
                             >
                                 <Zap size={24} className={whitelistSetting.type === 'quiz' ? 'text-blue-400' : 'text-gray-500'} />
                                 <span className="font-bold">Quiz Mode</span>
                             </button>
                             <button
-                                disabled={loading} onClick={() => switchWhitelistType('form')}
-                                className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all ${whitelistSetting.type === 'form' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:bg-gray-800'}`}
+                                disabled={loading || whitelistLocked} aria-pressed={whitelistSetting.type === 'form'} onClick={() => switchWhitelistType('form')}
+                                className={`p-4 rounded-lg border flex flex-col items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${whitelistSetting.type === 'form' ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-900/20' : 'bg-gray-800/50 border-gray-700 text-gray-400 enabled:hover:bg-gray-800'}`}
                             >
                                 <FileText size={24} className={whitelistSetting.type === 'form' ? 'text-blue-400' : 'text-gray-500'} />
                                 <span className="font-bold">Written Form</span>
