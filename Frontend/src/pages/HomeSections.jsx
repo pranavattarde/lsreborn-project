@@ -72,14 +72,64 @@ export function ServerBar({linkTo}){
   </section>
 }
 export const trailerId = 'Xr3GZDRQ1lo'
+const playerOrigin = 'https://www.youtube-nocookie.com'
 
 export function TrailerPlayer({muted = false}){
+  const frame = useRef(null)
+  const progress = useRef(0)
+  const retries = useRef(0)
+  const [start, setStart] = useState(0)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    function receive(event){
+      if(event.origin !== playerOrigin || !frame.current || event.source !== frame.current.contentWindow) return
+      let data
+      try { data = JSON.parse(event.data) } catch { return }
+      if(data?.event === 'infoDelivery'){
+        const seconds = data.info?.currentTime
+        if(Number.isFinite(seconds) && seconds > 0) progress.current = seconds
+      }
+      if(data?.event === 'onStateChange' && data.info === 0){
+        retries.current = 0
+        progress.current = 0
+        if(start) setStart(0)
+      }
+      if(data?.event !== 'onError') return
+      // Recover a transient HTML5 playback failure. Never override a pause,
+      // retry a restricted video, or keep reloading a stalled player.
+      const resume = Math.floor(progress.current) - 1
+      if(data.info === 5 && resume > start + 3 && retries.current < 3){
+        retries.current++
+        setStart(resume)
+      } else {
+        setFailed(true)
+      }
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [start])
+
+  function listen(event){
+    const player = event.currentTarget.contentWindow
+    const send = message => player.postMessage(JSON.stringify(message), playerOrigin)
+    send({event:'listening',id:1})
+    for(const name of ['onStateChange','onError']){
+      send({event:'command',func:'addEventListener',args:[name]})
+    }
+  }
+  if(failed) return <div className="trailer-fallback" role="status">
+    <span>Trailer playback interrupted</span>
+    <a href={'https://www.youtube.com/watch?v='+trailerId} target="_blank" rel="noreferrer">
+      Watch on YouTube <ArrowUpRight size={18}/>
+    </a>
+  </div>
   // A one-video YouTube loop requires both loop and playlist.
   const params = new URLSearchParams({
     autoplay:'1', mute:muted?'1':'0', loop:'1', playlist:trailerId,
-    playsinline:'1', rel:'0', controls:'1'
+    playsinline:'1', rel:'0', controls:'1', enablejsapi:'1', origin:window.location.origin
   })
-  return <iframe title="LSReborn trailer" src={'https://www.youtube-nocookie.com/embed/'+trailerId+'?'+params}
+  if(start) params.set('start',String(start))
+  return <iframe key={start} ref={frame} onLoad={listen} title="LSReborn trailer" src={playerOrigin+'/embed/'+trailerId+'?'+params}
     allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>
 }
 
