@@ -101,12 +101,12 @@ const QuizPage = ({ user, setPage }) => {
         if (isApproved) {
             borderColor = 'border-green-500';
             icon = <CheckCircle className="w-24 h-24 text-green-400 animate-bounce" />;
-            title = "Application Approved";
+            title = isAdmin ? "Practice attempt passed" : "Application Approved";
             titleColor = "text-green-300";
         } else if (isRejected) {
             borderColor = 'border-red-500';
             icon = <XCircle className="w-24 h-24 text-red-400 animate-pulse" />;
-            title = "Application Rejected";
+            title = isAdmin ? "Practice attempt failed" : "Application Rejected";
             titleColor = "text-red-300";
         } else if (isPending) {
             borderColor = 'border-yellow-500';
@@ -141,7 +141,7 @@ const QuizPage = ({ user, setPage }) => {
 
                         <div className="bg-gray-900/50 p-6 rounded-xl border border-gray-700 text-left max-w-lg mx-auto">
                             <h4 className="text-gray-400 text-sm uppercase tracking-wider font-bold mb-3">
-                                {isApproved ? "Next Steps" : "Status Detail"}
+                                {isApproved && !isAdmin ? "Next Steps" : "Status Detail"}
                             </h4>
                             <p className="text-gray-300 leading-relaxed">
                                 {result.message}
@@ -159,7 +159,7 @@ const QuizPage = ({ user, setPage }) => {
                             )}
                         </div>
 
-                        <div className="flex justify-center gap-4 pt-4">
+                        <div className="flex flex-wrap justify-center gap-4 pt-4">
                             <AnimatedButton onClick={() => setPage('home')} className="bg-gray-700">
                                 Return Home
                             </AnimatedButton>
@@ -170,7 +170,7 @@ const QuizPage = ({ user, setPage }) => {
                             )}
                             {isApproved && (
                                 <AnimatedButton onClick={() => setPage('queue')} className="bg-green-600">
-                                    Connect to Server
+                                    View queue
                                 </AnimatedButton>
                             )}
                         </div>

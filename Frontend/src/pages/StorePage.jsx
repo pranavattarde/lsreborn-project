@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import DialogPortal from '../components/DialogPortal';
-import { ShoppingBag, Search, Tag, Coins, Info, Sparkles, CheckCircle2, X, ExternalLink, HelpCircle, RefreshCw, MessageSquare, IndianRupee } from 'lucide-react';
-import Card from '../components/Card';
-import AnimatedButton from '../components/AnimatedButton';
+import { ShoppingBag, Search, Tag, Coins, Sparkles, CheckCircle2, X, ExternalLink, HelpCircle, RefreshCw, MessageSquare, IndianRupee } from 'lucide-react';
 
 const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 const CATEGORIES = ['All', 'Vehicles', 'VIP Perks', 'Currency', 'Businesses', 'Weapons & Gear', 'Custom Perks', 'General'];
@@ -64,7 +62,7 @@ const StorePage = () => {
                         Official Server <span className="bg-gradient-to-r from-cyan-400 via-blue-400 to-indigo-500 bg-clip-text text-transparent">Catalogue</span>
                     </h1>
                     <p className="text-gray-300 text-xs sm:text-sm leading-relaxed">
-                        Explore exclusive in-game perks, import vehicles, custom business licenses, and priority privileges priced in <strong className="text-amber-400">LSR Coins (🪙)</strong> and <strong className="text-emerald-400">Indian Rupees (₹ INR)</strong>.
+                        Browse priority passes, vehicles and business licences. Prices are shown in LSR Coins and Indian rupees.
                     </p>
 
                     {/* Dual Currency Info Pills & Conversion Rate */}
@@ -97,6 +95,7 @@ const StorePage = () => {
                         {CATEGORIES.map(cat => (
                             <button
                                 key={cat}
+                                aria-pressed={selectedCategory === cat}
                                 onClick={() => setSelectedCategory(cat)}
                                 className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all duration-300 ${
                                     selectedCategory === cat
@@ -114,6 +113,7 @@ const StorePage = () => {
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
                         <input
                             type="text"
+                            aria-label="Search catalogue"
                             placeholder="Search catalogue..."
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
@@ -169,11 +169,9 @@ const StorePage = () => {
                                 Refresh Catalogue
                             </button>
                         )}
-                        <a href={discordInvite} target="_blank" rel="noopener noreferrer">
-                            <button className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-cyan-300 rounded-xl text-xs font-semibold transition-all border border-gray-700 flex items-center gap-2">
+                        <a href={discordInvite} target="_blank" rel="noopener noreferrer" className="transition-colors px-4 py-2 bg-gray-800 hover:bg-gray-700 text-cyan-300 rounded-xl text-xs font-semibold transition-all border border-gray-700 flex items-center gap-2">
                                 <MessageSquare size={13} />
                                 Contact Staff on Discord
-                            </button>
                         </a>
                     </div>
                 </div>
@@ -182,7 +180,6 @@ const StorePage = () => {
                     {filteredItems.map(item => (
                         <div
                             key={item.id}
-                            onClick={() => setSelectedItem(item)}
                             className="group relative bg-gray-900/80 border border-gray-800 hover:border-cyan-500/40 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-xl hover:shadow-cyan-500/10 cursor-pointer"
                         >
                             <div>
@@ -242,7 +239,7 @@ const StorePage = () => {
 
                             {/* Card Footer Button */}
                             <div className="p-4 pt-0">
-                                <button aria-label={'View details for ' + item.name} className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
+                                <button onClick={() => setSelectedItem(item)} aria-haspopup="dialog" aria-label={'View details for ' + item.name} className="after:absolute after:inset-0 after:z-[25] w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
                                     <span>View Details</span>
                                     <Sparkles size={13} />
                                 </button>
@@ -332,11 +329,9 @@ const StorePage = () => {
                                 To redeem this item with {selectedItem.currency === 'INR' ? <strong>INR (₹)</strong> : <strong>LSR Coins</strong>}, open a support ticket in our official Discord server or contact server management with item ID: <code className="text-cyan-400 font-mono">#{selectedItem.id}</code>.
                             </p>
                             <div className="pt-1">
-                                <a href={discordInvite} target="_blank" rel="noopener noreferrer">
-                                    <AnimatedButton className="w-full bg-cyan-600 hover:bg-cyan-500 text-xs font-bold !py-2 flex items-center justify-center gap-2">
+                                <a href={discordInvite} target="_blank" rel="noopener noreferrer" className="rounded-xl transition-colors w-full text-white bg-cyan-600 hover:bg-cyan-500 text-xs font-bold !py-2 flex items-center justify-center gap-2">
                                         <span>Join Discord for Support</span>
                                         <ExternalLink size={13} />
-                                    </AnimatedButton>
                                 </a>
                             </div>
                         </div>

@@ -142,7 +142,7 @@ const DepartmentForm = ({ type, user }) => {
             <div className="max-w-4xl mx-auto pt-10 animate-fade-in pb-20">
                 <Card>
                     <div className="border-b border-blue-500/30 pb-4 mb-6">
-                        <h2 className="text-3xl font-bold text-blue-400">Police Department Application</h2>
+                        <h2 className="text-3xl font-bold text-blue-400">Police Department <em>Application</em></h2>
                         <p className="text-slate-400 mt-1">LSPD / BCSO Law Enforcement</p>
                     </div>
 
@@ -179,7 +179,7 @@ const DepartmentForm = ({ type, user }) => {
             <div className="max-w-4xl mx-auto pt-10 animate-fade-in pb-20">
                 <Card>
                     <div className="border-b border-rose-500/30 pb-4 mb-6">
-                        <h2 className="text-3xl font-bold text-rose-400">EMS Application</h2>
+                        <h2 className="text-3xl font-bold text-rose-400">EMS <em>Application</em></h2>
                         <p className="text-slate-400 mt-1">Emergency Medical Services</p>
                     </div>
 
@@ -216,7 +216,7 @@ const DepartmentForm = ({ type, user }) => {
             <div className="max-w-4xl mx-auto pt-10 animate-fade-in pb-20">
                 <Card>
                     <div className="border-b border-purple-500/30 pb-4 mb-6">
-                        <h2 className="text-3xl font-bold text-purple-400">Staff Application</h2>
+                        <h2 className="text-3xl font-bold text-purple-400">Staff <em>Application</em></h2>
                         <p className="text-slate-400 mt-1">Community Management</p>
                     </div>
 

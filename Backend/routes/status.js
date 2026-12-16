@@ -24,9 +24,9 @@ async function getStatus() {
         const list = Array.isArray(players) ? players : players?.players;
         if (!Array.isArray(list)) throw new Error('Invalid player list');
         const max = Number(dynamic?.sv_maxclients);
-        return { online: true, players: list.length, maxPlayers: Number.isInteger(max) && max > 0 ? max : 128 };
+        return { online: true, players: list.length, maxPlayers: Number.isInteger(max) && max > 0 ? max : null };
     } catch {
-        return { online: false, players: 0, maxPlayers: 0 };
+        return { online: false, players: null, maxPlayers: null };
     }
 }
 

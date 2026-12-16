@@ -131,7 +131,7 @@ const LifeAtLSR = ({ user }) => {
                     </h1>
 
                     <p className="text-gray-300 text-xs sm:text-sm md:text-base leading-relaxed max-w-2xl">
-                        Watch real-time live streams from community creators broadcasting live directly from LSReborn.
+                        Discover community creators, live broadcasts and staff picks.
                     </p>
 
                     {/* Stats & Controls */}
@@ -156,6 +156,7 @@ const LifeAtLSR = ({ user }) => {
                     <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                     <input
                         type="text"
+                        aria-label="Search streamer or title"
                         placeholder="Search streamer or title..."
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
@@ -216,7 +217,6 @@ const LifeAtLSR = ({ user }) => {
                     {filteredStreams.map(stream => (
                         <div
                             key={stream.id}
-                            onClick={() => setActiveStream(stream)}
                             className="group relative bg-gray-900/90 border border-gray-800 hover:border-cyan-500/50 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-xl hover:shadow-cyan-500/10 cursor-pointer"
                         >
                             <div>
@@ -248,6 +248,7 @@ const LifeAtLSR = ({ user }) => {
                                         <button
                                             onClick={(e) => handleUnpin(e, stream.id)}
                                             className="absolute top-3 right-3 z-30 p-1.5 bg-gray-950/80 hover:bg-rose-600 text-gray-400 hover:text-white rounded-lg transition-colors border border-gray-700"
+                                            aria-label={'Unpin ' + stream.title}
                                             title="Unpin / Remove stream"
                                         >
                                             <Trash2 size={13} />
@@ -292,7 +293,7 @@ const LifeAtLSR = ({ user }) => {
 
                             {/* Action Button */}
                             <div className="p-4 pt-0">
-                                <button aria-label={'Watch ' + stream.title} className="w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
+                                <button onClick={() => setActiveStream(stream)} aria-haspopup="dialog" aria-label={'Watch ' + stream.title} className="after:absolute after:inset-0 after:z-[25] w-full py-2 px-3 bg-gray-800 group-hover:bg-cyan-500 group-hover:text-gray-950 text-cyan-300 rounded-xl text-xs font-bold transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/20 group-hover:border-cyan-400">
                                     <Video size={14} />
                                     <span>{stream.isLive ? 'Watch Live Stream' : 'Watch Pinned Video'}</span>
                                 </button>
@@ -333,12 +334,13 @@ const LifeAtLSR = ({ user }) => {
 
                         <form onSubmit={handlePinSubmit} className="space-y-4">
                             <div>
-                                <label className="block text-xs font-bold text-gray-300 uppercase tracking-wider mb-1.5">
+                                <label htmlFor="pin-url" className="block text-xs font-bold text-gray-300 uppercase tracking-wider mb-1.5">
                                     YouTube Video URL or Video ID <span className="text-rose-400">*</span>
                                 </label>
                                 <input
                                     type="text"
                                     required
+                                    id="pin-url"
                                     placeholder="https://www.youtube.com/watch?v=..."
                                     disabled={pinSubmitting} maxLength={1500} value={pinUrl}
                                     onChange={(e) => setPinUrl(e.target.value)}
@@ -433,11 +435,9 @@ const LifeAtLSR = ({ user }) => {
                                 </div>
                             </div>
 
-                            <a href={activeStream.videoUrl} target="_blank" rel="noopener noreferrer">
-                                <AnimatedButton className="bg-red-600 hover:bg-red-500 text-xs font-bold px-4 py-2 flex items-center gap-2 shadow-lg shadow-red-600/20">
+                            <a href={activeStream.videoUrl} target="_blank" rel="noopener noreferrer" className="rounded-xl text-white transition-colors bg-red-600 hover:bg-red-500 text-xs font-bold px-4 py-2 flex items-center gap-2 shadow-lg shadow-red-600/20">
                                     <span>Watch on YouTube</span>
                                     <ExternalLink size={14} />
-                                </AnimatedButton>
                             </a>
                         </div>
                     </div>

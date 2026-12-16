@@ -27,6 +27,19 @@ async function queueRequest(path, queueType, signal) {
     return data;
 }
 
+const QueueCard = ({ title, icon: Icon, description, allowed, busy, onJoin }) => (
+    <Card className={`text-center flex flex-col justify-between transition-opacity duration-300 ${!allowed ? 'opacity-50' : ''}`}>
+        <div>
+            <Icon className={`mx-auto h-12 w-12 mb-4 ${allowed ? 'text-cyan-400' : 'text-gray-500'}`} />
+            <h3 className="text-xl font-bold text-white">{title}</h3>
+            <p className="text-gray-400 mt-2 text-sm h-10">{description}</p>
+        </div>
+        <AnimatedButton onClick={onJoin} disabled={!allowed || busy} className={`w-full mt-6 ${allowed ? 'bg-cyan-500' : 'bg-gray-700 cursor-not-allowed'}`}>
+            {allowed ? 'Join Queue' : 'Not Eligible'}
+        </AnimatedButton>
+    </Card>
+);
+
 const QueuePage = ({ user }) => {
     const [status, setStatus] = useState(null);
     const [error, setError] = useState('');
@@ -71,19 +84,6 @@ const QueuePage = ({ user }) => {
             setBusy(false);
         }
     };
-    const QueueCard = ({ title, icon: Icon, description, allowed, onJoin }) => (
-        <Card className={`text-center flex flex-col justify-between transition-opacity duration-300 ${!allowed ? 'opacity-50' : ''}`}>
-            <div>
-                <Icon className={`mx-auto h-12 w-12 mb-4 ${allowed ? 'text-cyan-400' : 'text-gray-500'}`} />
-                <h3 className="text-xl font-bold text-white">{title}</h3>
-                <p className="text-gray-400 mt-2 text-sm h-10">{description}</p>
-            </div>
-            <AnimatedButton onClick={onJoin} disabled={!allowed || busy} className={`w-full mt-6 ${allowed ? 'bg-cyan-500' : 'bg-gray-700 cursor-not-allowed'}`}>
-                {allowed ? 'Join Queue' : 'Not Eligible'}
-            </AnimatedButton>
-        </Card>
-    );
-
     if (error) return (
         <div role="alert" className="text-center text-amber-300 space-y-3">
             <p>{error}</p>
@@ -126,16 +126,17 @@ const QueuePage = ({ user }) => {
     return (
         <div className="animate-fade-in">
             <Card>
-                <h2 className="text-3xl font-bold text-cyan-400 mb-6 text-center">Join a Queue</h2>
+                <h2 className="text-3xl font-bold text-cyan-400 mb-6 text-center">Join a <em>Queue</em></h2>
                 {actionError && <p role="alert" className="text-red-300">{actionError}</p>}
                 {!status.eligible?.length && <p className="mb-4 text-gray-300">Join the community Discord and complete whitelisting to unlock the civilian queue.</p>}
-                <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6">
+                <div className="queue-grid grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6">
                     {queueData.map(q => (
                         <QueueCard
                             key={q.type}
                             title={q.title}
                             icon={q.icon}
                             description={q.desc}
+                            busy={busy}
                             allowed={status.eligible?.includes(q.type)}
                             onJoin={() => changeQueue('join', q.type)}
                         />

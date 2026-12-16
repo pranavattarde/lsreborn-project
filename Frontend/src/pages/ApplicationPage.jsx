@@ -1,22 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import AIQualityHUD from '../components/AIQualityHUD';
-import { Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
+import { ArrowLeft, Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
 import { getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
 import { useScenarioQuestions } from './useScenarioQuestions';
 import ScenarioQuestions from '../components/ScenarioQuestions';
-import DepartmentApp from './DepartmentApps';
-import QuizPage from './QuizPage';
 
 // Whitelist Form Application (Written Application UI)
-const WhitelistForm = ({ user }) => {
+const WhitelistForm = ({ user, onBack }) => {
     const [formData, setFormData] = useApplicationDraft(user.id, 'whitelist');
     const scenarios = useScenarioQuestions(user.id, 'whitelist', formData.scenarioAnswers);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(false);
+
+    useEffect(() => {
+        if (success || error) window.scrollTo(0, 0);
+        if (!success) return;
+        const timer = setTimeout(onBack, 2000);
+        return () => clearTimeout(timer);
+    }, [success, error, onBack]);
 
     const handleChange = e => setFormData({ ...formData, [e.target.name]: e.target.value });
     const handleSubmit = async e => {
@@ -56,7 +61,6 @@ const WhitelistForm = ({ user }) => {
             if (!res.ok) throw new Error(data.message || 'Unable to save your application. Please retry.');
             setFormData({});
             setSuccess(true);
-            setTimeout(() => window.location.reload(), 2000);
         } catch (e) {
             console.error("Submission Error:", e);
             setError(e.message);
@@ -66,17 +70,17 @@ const WhitelistForm = ({ user }) => {
 
     return (
         <Card className="max-w-4xl mx-auto pt-10 pb-20">
-            <h2 className="text-3xl font-bold text-cyan-400 mb-4">Citizenship Application (Written)</h2>
+            <h2 className="text-3xl font-bold text-cyan-400 mb-4">Citizenship <em>Application</em><span className="sr-only"> (Written)</span></h2>
             <p className="text-gray-400 mb-6">Use your own words. LSReborn checks your answers as you type without sending them to outside services. Draft answers stay in this tab.</p>
 
             {error && (
-                <div className="mb-6 p-4 bg-red-500/20 border border-red-500/50 rounded-lg text-red-200 animate-fade-in">
+                <div role="alert" className="mb-6 p-4 bg-red-500/20 border border-red-500/50 rounded-lg text-red-200 animate-fade-in">
                     <strong>Submission Failed:</strong> {error}
                 </div>
             )}
 
             {success && (
-                <div className="mb-6 p-4 bg-green-500/20 border border-green-500/50 rounded-lg text-green-200 animate-fade-in">
+                <div role="status" className="mb-6 p-4 bg-green-500/20 border border-green-500/50 rounded-lg text-green-200 animate-fade-in">
                     <strong>Success!</strong> Application submitted successfully. Redirecting...
                 </div>
             )}
@@ -146,22 +150,19 @@ const ApplicationPage = ({ user, setPage }) => {
         ems: { is_open: 0 },
         staff: { is_open: 0 }
     });
-    const [pageType, setPageType] = useState('hub'); // 'hub', 'quiz', 'form', 'department'
-    const [selectedDept, setSelectedDept] = useState(null);
+    const [showWritten, setShowWritten] = useState(false);
     const [loadingStatus, setLoadingStatus] = useState(true);
     const [userAppStatus, setUserAppStatus] = useState(null);
 
     const [statusError, setStatusError] = useState(false);
     const [retry, setRetry] = useState(0);
-    const isWhitelisted = user?.isWhitelisted || (Array.isArray(user?.roles) && user?.roles?.includes(import.meta.env.VITE_WHITELISTED_ROLE_ID || "1322674155107127458")) || user?.isAdmin || user?.isStaff;
+    const isWhitelisted = Boolean(user?.isWhitelisted);
     const isAdmin = Boolean(user?.isAdmin);
-    const isStaff = user && (user.isStaff || user.isAdmin);
 
     // Check if user has PD or EMS role to disable the buttons
     const hasDeptRoles = Array.isArray(user?.roles) && (user?.roles?.includes(import.meta.env.VITE_SALE_ROLE_ID || "1409962915091578920") || user?.roles?.includes(import.meta.env.VITE_EMS_ROLE_ID || "1409963165751574618"));
 
-    // Whitelisted or Admin can see job forms
-    const canApplyJobs = isWhitelisted || isAdmin || isStaff;
+    const canApplyJobs = isWhitelisted || isAdmin || user.isStaff;
 
     // Helper to check if a specific form is open
     const isFormOpen = (name) => statuses[name]?.is_open || isAdmin;
@@ -188,22 +189,21 @@ const ApplicationPage = ({ user, setPage }) => {
         return () => controller.abort();
     }, [user?.id, retry]);
 
-    // Logic for Whitelist flow
+    const backToHub = useCallback(() => {
+        setShowWritten(false);
+        setRetry(n => n + 1);
+        window.scrollTo(0, 0);
+    }, []);
+
+    const wlStatus = statuses.whitelist;
+    const canApplyWhitelist = userAppStatus !== 'pending' && (isAdmin || (!isWhitelisted && wlStatus?.is_open));
     const handleWhitelistClick = () => {
-        const wlStatus = statuses.whitelist || { is_open: 1, type: 'quiz' };
-        if (!wlStatus.is_open && !isAdmin) return; // Blocked if closed
-        if (userAppStatus === 'pending') return; // Blocked if pending
-
-        if (isWhitelisted && !isAdmin) {
-            // Whitelisted users cannot retake quiz/form unless testing
-            return;
-        }
-
-        // Admin or user who hasn't applied: Check active type
+        if (!canApplyWhitelist || !wlStatus) return;
         if (wlStatus.type === 'quiz') {
-            setPageType('quiz');
-        } else {
-            setPageType('form'); // Directs to the written form
+            setPage('quiz');
+        } else if (wlStatus.type === 'form') {
+            setShowWritten(true);
+            window.scrollTo(0, 0);
         }
     };
 
@@ -220,14 +220,14 @@ const ApplicationPage = ({ user, setPage }) => {
                 : (userAppStatus === 'pending'
                     ? 'Your application is currently pending review.'
                     : ((statuses.whitelist?.is_open || isAdmin)
-                        ? `Current Method: ${statuses.whitelist?.type?.charAt(0).toUpperCase() + statuses.whitelist?.type?.slice(1)}.`
+                        ? 'Start your first character and get whitelisted.'
                         : 'Currently closed for review.')),
             action: handleWhitelistClick,
             // Locked if closed AND not admin AND not whitelisted (if whitelisted, we just disable button, not lock with keyhole)
             locked: (!statuses.whitelist?.is_open && !isAdmin && !isWhitelisted && userAppStatus !== 'pending'),
             btnText: (isWhitelisted && !isAdmin) ? 'Already Whitelisted' : (userAppStatus === 'pending' ? 'Application Pending' : (statuses.whitelist?.type === 'quiz' ? 'Start Exam' : 'Start Form')),
             // Disable if: (Whitelisted & not admin) OR (Closed & not admin) OR (Pending)
-            disabled: (isWhitelisted && !isAdmin) || (!statuses.whitelist?.is_open && !isAdmin) || userAppStatus === 'pending'
+            disabled: !canApplyWhitelist
         },
         {
             id: 'pd',
@@ -235,8 +235,8 @@ const ApplicationPage = ({ user, setPage }) => {
             icon: Siren,
             color: 'text-blue-500',
             borderColor: 'border-blue-500/50',
-            desc: isFormOpen('pd') ? 'Apply to join the LSPD. Requires Whitelisted status.' : 'Applications are currently closed.',
-            action: () => { if (canApplyJobs && (isAdmin || !hasDeptRoles) && isFormOpen('pd')) { setSelectedDept('pd'); setPageType('department'); } },
+            desc: isFormOpen('pd') ? 'Join the LSPD and patrol Los Santos with a partner.' : 'Applications are currently closed.',
+            action: () => setPage('apply-pd'),
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('pd') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for LSPD'),
             disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('pd') || !canApplyJobs
@@ -247,8 +247,8 @@ const ApplicationPage = ({ user, setPage }) => {
             icon: HeartPulse,
             color: 'text-red-500',
             borderColor: 'border-red-500/50',
-            desc: isFormOpen('ems') ? 'Apply to join the EMS team. Requires Whitelisted status.' : 'Applications are currently closed.',
-            action: () => { if (canApplyJobs && (isAdmin || !hasDeptRoles) && isFormOpen('ems')) { setSelectedDept('ems'); setPageType('department'); } },
+            desc: isFormOpen('ems') ? 'Respond to calls and care for patients with EMS.' : 'Applications are currently closed.',
+            action: () => setPage('apply-ems'),
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('ems') ? 'Closed' : (hasDeptRoles && !isAdmin ? 'Already PD/EMS' : 'Apply for EMS'),
             disabled: (hasDeptRoles && !isAdmin) || !isFormOpen('ems') || !canApplyJobs
@@ -259,8 +259,8 @@ const ApplicationPage = ({ user, setPage }) => {
             icon: UserCog,
             color: 'text-purple-500',
             borderColor: 'border-purple-500/50',
-            desc: isFormOpen('staff') ? 'Apply to become a building block of LSReborn. Requires Whitelisted status.' : 'Applications are currently closed.',
-            action: () => { if (canApplyJobs && isFormOpen('staff')) { setSelectedDept('staff'); setPageType('department'); } },
+            desc: isFormOpen('staff') ? 'Help new players, review reports and keep scenes fair.' : 'Applications are currently closed.',
+            action: () => setPage('apply-staff'),
             locked: !canApplyJobs, // Locked if not whitelisted
             btnText: !isFormOpen('staff') ? 'Closed' : 'Apply for Staff',
             disabled: !isFormOpen('staff') || !canApplyJobs
@@ -272,33 +272,28 @@ const ApplicationPage = ({ user, setPage }) => {
         return <div className="text-center text-cyan-400 pt-20 animate-pulse">Loading Application Status...</div>;
     }
 
-    if (statusError) return <Card className="max-w-lg mx-auto text-center space-y-5">
+    if (statusError || !['quiz', 'form'].includes(statuses.whitelist?.type)) return <Card className="max-w-lg mx-auto text-center space-y-5">
         <p role="alert" className="text-slate-200">Application status is temporarily unavailable. If your session expired, sign in again.</p>
         <AnimatedButton onClick={() => setRetry(n => n + 1)}>Retry</AnimatedButton>
     </Card>;
 
-    // 1. Department Form Routing
-    if (pageType === 'department') {
-        return <DepartmentApp type={selectedDept} user={user} setPageType={setPageType} />;
+    if (showWritten && statuses.whitelist.type === 'form' && canApplyWhitelist) {
+        return (
+            <div className="form-view">
+                <button type="button" className="crumb w-full" onClick={backToHub}>
+                    <ArrowLeft size={16} /> Application Center
+                </button>
+                <WhitelistForm key={user.id} user={user} onBack={backToHub} />
+            </div>
+        );
     }
 
-    // 2. Quiz Routing
-    if (pageType === 'quiz') {
-        return <QuizPage user={user} setPage={setPage} />;
-    }
-
-    // 3. Written Whitelist Form Routing
-    if (pageType === 'form') {
-        return <WhitelistForm key={user.id} user={user} />;
-    }
-
-    // 4. MAIN HUB RENDER
     return (
         <div className="animate-fade-in max-w-7xl mx-auto px-4 py-10">
             <div className="text-center mb-12">
-                <h1 className="text-4xl font-bold text-white mb-4">Application Center</h1>
+                <h1 className="text-4xl font-bold text-white mb-4">Application <em>Center</em></h1>
                 <p className="text-gray-400 max-w-2xl mx-auto">
-                    Welcome to LSReborn. Here you can apply for citizenship or join one of our whitelisted departments.
+                    Apply for citizenship or join a department once you’re whitelisted.
                 </p>
                 {(isAdmin) && (
                     <p className="mt-4 text-sm text-yellow-400 border border-yellow-500/30 bg-yellow-500/10 inline-block px-4 py-1 rounded-full">
@@ -308,7 +303,7 @@ const ApplicationPage = ({ user, setPage }) => {
             </div>
 
             {/* Main Application Grid */}
-            <div className="grid md:grid-cols-2 gap-8">
+            <div className="app-tiles grid md:grid-cols-2 gap-8">
                 {apps.map((app) => (
                     <Card key={app.id} className={`hover:border-opacity-100 transition-all duration-300 group border-l-4 ${app.borderColor}`}>
                         <div className="flex items-start justify-between">
