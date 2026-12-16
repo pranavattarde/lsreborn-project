@@ -72,7 +72,7 @@ a:focus-visible,button:focus-visible,[role=button]:focus-visible{outline:2px sol
 .city-tile:hover{box-shadow:0 10px 40px #0006;border-color:#65e9f399}
 .movie-back{display:grid;place-items:center;width:100%;min-height:100%;background:#02050ae5;padding:16px;backdrop-filter:blur(9px)}
 .movie{width:min(94vw,990px);border:1px solid var(--line);border-radius:12px;padding:18px 22px;background:var(--bg)}
-.movie iframe,.film-poster{display:block;aspect-ratio:16/9;width:100%;position:relative;margin-block:14px;background:#000}
+.movie video,.film-poster{display:block;aspect-ratio:16/9;width:100%;position:relative;margin-block:14px;background:#000}
 .movie .row-bar{font-weight:600}.movie .row-bar button{padding:6px}
 .film-poster img{width:100%;height:100%;object-fit:cover}
 .film-poster span{position:absolute;bottom:8%;left:6%;color:#04131b;background:var(--accent);padding:12px 20px;gap:9px;border-radius:7px;font-weight:700}

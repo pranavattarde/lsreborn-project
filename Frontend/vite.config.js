@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
     "default-src 'self'", "script-src 'self'", "object-src 'none'", "base-uri 'self'",
     "frame-ancestors 'none'", "form-action 'self'", "img-src 'self' data: blob: https:",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com", "media-src 'self' https://cdn.discordapp.com",
+    "font-src 'self' https://fonts.gstatic.com", "media-src 'self' https://lsreborn.in/Media/lsreborn-v2.mp4 https://cdn.discordapp.com",
     "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
     "connect-src 'self' " + api
   ].join('; ')

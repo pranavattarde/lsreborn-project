@@ -35,11 +35,19 @@ let browser,base
 async function run(width){
  const ctx=await browser.newContext({viewport:{width,height:880},deviceScaleFactor:1,serviceWorkers:"block",hasTouch:width<600})
  let user={...fixture}, joined=false, failDb=false, failQuiz=true, failPrompts=false, reversePrompts=false, emptyPrompts=false, posts=[]
+ const trailerUrl="https://lsreborn.in/Media/lsreborn-v2.mp4"
+ let trailerGate=Promise.withResolvers(), trailerRequests=0
  await ctx.route("**/*",async route=>{
    const req=route.request(), url=new URL(req.url()), p=url.pathname
    if (url.origin===base&&!p.startsWith("/api/"))return route.continue()
    const headers={"Access-Control-Allow-Origin":base,"Access-Control-Allow-Headers":"Content-Type, Authorization","Access-Control-Allow-Methods":"GET, POST, PUT, DELETE, OPTIONS"}
    if(req.method()==="OPTIONS")return route.fulfill({status:204,headers})
+   // Keep the native player mounted for inspection, then exercise its real error event.
+   if(req.url()===trailerUrl){
+     if(req.resourceType()==="media")trailerRequests++
+     await trailerGate.promise
+     return route.fulfill({status:404,headers})
+   }
    if(url.origin==="https://www.youtube-nocookie.com")return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>Player</title>"})
    if(!p.startsWith("/api/"))return route.fulfill({status:200,body:"",headers})
    function send(json,status=200){return route.fulfill({json,status,headers})}
@@ -129,30 +137,25 @@ async function run(width){
    await hit("Show next scene")
    await page.getByAltText("Winter lights at the plaza").waitFor()
    async function player(selector,muted){
-     const frame=page.locator(selector+" iframe")
-     await frame.waitFor()
-     const src=new URL(await frame.getAttribute("src"))
-     assert.equal(src.origin,"https://www.youtube-nocookie.com")
-     for(const [key,value] of Object.entries({autoplay:"1",loop:"1",mute:muted,playlist:src.pathname.split("/").pop()})){
-       assert.equal(src.searchParams.get(key),value)
-     }
-     assert.equal(await page.locator('iframe[title="LSReborn trailer"]').count(),1)
+     const video=page.locator(selector+" video")
+     await video.waitFor()
+     assert.equal(await page.locator("video").count(),1)
+     assert.deepEqual(await video.evaluate(v=>({
+       src:v.src,autoplay:v.autoplay,loop:v.loop,muted:v.muted,playsInline:v.playsInline,controls:v.controls
+     })),{src:trailerUrl,autoplay:true,loop:true,muted,playsInline:true,controls:true})
    }
-   await player(".movie-shot","1")
+   await player(".movie-shot",true)
    await hit("Watch trailer")
-   await player("dialog","0")
-   const playerEvent=async (event,info)=>page.frameLocator("dialog iframe").locator("body")
-     .evaluate((_,payload)=>window.parent.postMessage(JSON.stringify(payload),payload.target),{target:base,event,info})
-   await playerEvent("infoDelivery",{currentTime:44.2})
-   await playerEvent("onError",5)
-   await page.locator('dialog iframe[src*="start=43"]').waitFor()
-   await playerEvent("onStateChange",0)
-   await page.locator('dialog iframe:not([src*="start="])').waitFor()
-   await playerEvent("onError",101)
-   await page.getByRole("link",{name:"Watch on YouTube"}).waitFor()
-   assert.equal(await page.locator('dialog iframe').count(),0)
+   await player("dialog[open]",false)
+   trailerGate.resolve()
+   const fallback=page.locator("dialog[open]").getByRole("link",{name:"Watch on YouTube",exact:true})
+   await fallback.waitFor()
+   assert.ok(trailerRequests>0,"Expected the browser to request the first-party trailer")
+   assert.equal(await fallback.getAttribute("href"),"https://www.youtube.com/watch?v=Xr3GZDRQ1lo")
+   assert.equal(await page.locator("video").count(),0)
+   trailerGate=Promise.withResolvers()
    await page.keyboard.press("Escape")
-   await player(".movie-shot","1")
+   await player(".movie-shot",true)
    await hit("View full roster")
    await button("Leo, Core team").waitFor()
    assert.equal(await page.locator(".crew-card").count(),9)
@@ -165,6 +168,7 @@ async function run(width){
    await page.locator("#site-menu").getByRole("link",{name:"Staff dashboard"}).click()
    await button("View Details").waitFor()
  })
+ trailerGate.resolve()
  await flow("news",async()=>{
    await go("/news",page.getByRole("heading",{name:"LSReborn News"}))
    await dialog("Read New Police Fleet Deployed",false)

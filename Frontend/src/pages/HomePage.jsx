@@ -28,18 +28,23 @@ function SceneTile({item,index,linkTo}){
     </a>
   </motion.div>
 }
-function Trailer({close}){
+function Trailer({close,position}){
   return <DialogPortal label="Official LSReborn trailer" onClose={close}>
     <div className="movie-back" onClick={close}><div className="movie" onClick={e=>e.stopPropagation()}>
       <div className="row-bar"><span>LSReborn &nbsp; / &nbsp; Official trailer</span><button className="icon-btn" onClick={close} aria-label="Close trailer"><X size={20}/></button></div>
-      <TrailerPlayer />
+      <TrailerPlayer position={position}/>
       <a href={'https://www.youtube.com/watch?v='+trailerId} target="_blank" rel="noreferrer">Open official trailer <ArrowUpRight size={16}/></a>
     </div></div>
   </DialogPortal>
 }
 export default function HomePage({setPage, onApplyClick, onQueueClick}){
   const [trailerOpen, setTrailerOpen] = useState(false)
+  const position = useRef(0)
   const play = () => setTrailerOpen(true)
+  const playFromStart = () => {
+    position.current = 0
+    play()
+  }
 
   function linkTo(page){
     return {
@@ -66,7 +71,7 @@ export default function HomePage({setPage, onApplyClick, onQueueClick}){
         <h1>Your city.<br/><em>Your story.</em></h1>
         <div className="hero-actions">
           <a {...linkTo('apply')} className="apply-btn">Apply for whitelist <ArrowUpRight size={20}/></a>
-          <button className="watch-btn" aria-haspopup="dialog" onClick={play}><i><Play size={13} fill="currentColor"/></i>Watch trailer</button>
+          <button className="watch-btn" aria-haspopup="dialog" onClick={playFromStart}><i><Play size={13} fill="currentColor"/></i>Watch trailer</button>
         </div>
       </div>
       <div className="bottom-bar">
@@ -76,13 +81,13 @@ export default function HomePage({setPage, onApplyClick, onQueueClick}){
     </section>
     <div ref={more}>
       <ServerBar linkTo={linkTo}/>
-      <CityIntro play={play} linkTo={linkTo} trailerOpen={trailerOpen}/>
+      <CityIntro play={play} linkTo={linkTo} trailerOpen={trailerOpen} position={position}/>
       <Team/>
     </div>
     <section className="city-section">
       <div className="row-bar"><h2>Inside the city</h2><a {...linkTo('life-at-lsr')}>Explore all <ArrowRight size={18}/></a></div>
       <div className="city-grid">{tiles.map((t,i)=><SceneTile key={t[1]} index={i} item={t} linkTo={linkTo}/>)}</div>
     </section>
-    {trailerOpen && <Trailer close={()=>setTrailerOpen(false)}/>}
+    {trailerOpen && <Trailer position={position} close={()=>setTrailerOpen(false)}/>}
   </div>
 }

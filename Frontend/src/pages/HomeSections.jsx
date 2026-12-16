@@ -72,68 +72,39 @@ export function ServerBar({linkTo}){
   </section>
 }
 export const trailerId = 'Xr3GZDRQ1lo'
-const playerOrigin = 'https://www.youtube-nocookie.com'
+// Both production hosts use the same fast-start MP4 served by the LSReborn VPS.
+const trailerUrl = 'https://lsreborn.in/Media/lsreborn-v2.mp4'
 
-export function TrailerPlayer({muted = false}){
-  const frame = useRef(null)
-  const progress = useRef(0)
-  const retries = useRef(0)
-  const [start, setStart] = useState(0)
+export function TrailerPlayer({muted = false, position}){
   const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    function receive(event){
-      if(event.origin !== playerOrigin || !frame.current || event.source !== frame.current.contentWindow) return
-      let data
-      try { data = JSON.parse(event.data) } catch { return }
-      if(data?.event === 'infoDelivery'){
-        const seconds = data.info?.currentTime
-        if(Number.isFinite(seconds) && seconds > 0) progress.current = seconds
-      }
-      if(data?.event === 'onStateChange' && data.info === 0){
-        retries.current = 0
-        progress.current = 0
-        if(start) setStart(0)
-      }
-      if(data?.event !== 'onError') return
-      // Recover a transient HTML5 playback failure. Never override a pause,
-      // retry a restricted video, or keep reloading a stalled player.
-      const resume = Math.floor(progress.current) - 1
-      if(data.info === 5 && resume > start + 3 && retries.current < 3){
-        retries.current++
-        setStart(resume)
-      } else {
-        setFailed(true)
-      }
-    }
-    window.addEventListener('message', receive)
-    return () => window.removeEventListener('message', receive)
-  }, [start])
+  const video = useRef(null)
 
-  function listen(event){
-    const player = event.currentTarget.contentWindow
-    const send = message => player.postMessage(JSON.stringify(message), playerOrigin)
-    send({event:'listening',id:1})
-    for(const name of ['onStateChange','onError']){
-      send({event:'command',func:'addEventListener',args:[name]})
-    }
-  }
+  useEffect(() => {
+    // Browsers can block autoplay. Leave the native controls usable in that case.
+    const player = video.current
+    if (player && muted) player.play().catch(() => {})
+  }, [muted])
+
   if(failed) return <div className="trailer-fallback" role="status">
     <span>Trailer playback interrupted</span>
     <a href={'https://www.youtube.com/watch?v='+trailerId} target="_blank" rel="noreferrer">
       Watch on YouTube <ArrowUpRight size={18}/>
     </a>
   </div>
-  // A one-video YouTube loop requires both loop and playlist.
-  const params = new URLSearchParams({
-    autoplay:'1', mute:muted?'1':'0', loop:'1', playlist:trailerId,
-    playsinline:'1', rel:'0', controls:'1', enablejsapi:'1', origin:window.location.origin
-  })
-  if(start) params.set('start',String(start))
-  return <iframe key={start} ref={frame} onLoad={listen} title="LSReborn trailer" src={playerOrigin+'/embed/'+trailerId+'?'+params}
-    allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>
+
+  return <video ref={video} src={trailerUrl} aria-label="LSReborn V2 official trailer"
+    poster="/Media/LSR_Bg.png" autoPlay loop muted={muted} playsInline controls preload="auto"
+    onLoadedMetadata={({currentTarget}) => {
+      if (position.current > 0 && position.current < currentTarget.duration) {
+        currentTarget.currentTime = position.current
+      }
+    }}
+    onTimeUpdate={({currentTarget}) => { position.current = currentTarget.currentTime }}
+    onError={() => setFailed(true)}
+  />
 }
 
-export function CityIntro({play,linkTo,trailerOpen}){
+export function CityIntro({play,linkTo,trailerOpen,position}){
   const [active,setActive]=useState(-1)
   return <>
     <Reveal className="why-lsr">
@@ -152,7 +123,7 @@ export function CityIntro({play,linkTo,trailerOpen}){
     </Reveal>
     <Reveal className="ls-film">
       <div className="movie-shot">
-        {trailerOpen ? <img src="/Media/LSR_Bg.png" alt="LSReborn trailer artwork"/> : <TrailerPlayer muted/>}
+        {trailerOpen ? <img src="/Media/LSR_Bg.png" alt="LSReborn trailer artwork"/> : <TrailerPlayer muted position={position}/>}
       </div>
       <div className="film-copy">
         <small className="ls-kicker">Official trailer &nbsp; / &nbsp; V2</small>
