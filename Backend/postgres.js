@@ -47,15 +47,33 @@ module.exports = function postgres(settings) {
         if (pool.waitingCount >= 256) throw new Error('Queue limit reached.');
         const client = await pool.connect();
         let released = false;
+        let connectionError;
+        // pg-pool handles errors only while this client is back in the pool.
+        function onClientError(error) {
+            if (connectionError) return;
+            connectionError = error;
+            console.warn('Checked-out database connection closed', error.code || 'unavailable');
+        }
+        client.on('error', onClientError);
+        async function run(operation) {
+            if (connectionError) throw connectionError;
+            if (released) throw new Error('Database connection already released');
+            return operation();
+        }
         function release(destroy = false) {
-            if (!released) client.release(destroy);
+            if (released) return;
             released = true;
+            try {
+                client.release(connectionError || destroy);
+            } finally {
+                client.removeListener('error', onClientError);
+            }
         }
         return {
-            query: (sql, values) => query(client, sql, values),
-            beginTransaction: () => client.query('BEGIN'),
-            commit: () => client.query('COMMIT'),
-            rollback: () => client.query('ROLLBACK'),
+            query: (sql, values) => run(() => query(client, sql, values)),
+            beginTransaction: () => run(() => client.query('BEGIN')),
+            commit: () => run(() => client.query('COMMIT')),
+            rollback: () => run(() => client.query('ROLLBACK')),
             destroy: () => release(true), release
         };
     }
