@@ -4,6 +4,7 @@ const { isAuthenticated } = require('../middleware/auth');
 const { adminOnly, transaction } = require('../operations');
 const { initializeAudit, recordAudit } = require('../audit');
 const { formSettings } = require('../formSettings');
+const pdInterview = require('../pdInterview');
 
 router.initialize = () => initializeAudit(db);
 
@@ -96,10 +97,20 @@ for (const department of departments) {
 
     router.put('/' + department + '/:id', permitted, async (req, res) => {
         const { id } = req.params;
-        const { status, reason = '' } = req.body || {};
+        const { status, reason = '', interviewAt } = req.body || {};
         if (!/^[1-9]\d{0,9}$/.test(id) || !['approved', 'rejected'].includes(status)
             || typeof reason !== 'string' || reason.length > 1500) {
             return res.status(400).json({ message: 'Invalid application ID, decision or review reason.' });
+        }
+        // A PD approval and its pending notification are committed together.
+        if (department === 'pd' && status === 'approved') {
+            if (!pdInterview.validSchedule(interviewAt)) return res.status(400).json({ message: 'Choose a future interview date and time (IST).' });
+            const changed = await applyChange(req.user.id,
+                "UPDATE pd_applications SET status='approved', review_reason=?, interview_at=?, interview_delivery='pending', interview_retry_at=0 WHERE id=? AND status='pending' AND discord_id<>?",
+                [reason.trim() || null, interviewAt, id, req.user.id], 'PD application #' + id + ' approved and interview scheduled');
+            if (!changed) return res.status(409).json({ message: 'Only pending applications from other people can be reviewed. Refresh to check the current decision.' });
+            const delivery = await pdInterview.send(id);
+            return res.json({ success: true, discordUpdated: delivery === 'sent', interviewDelivery: delivery });
         }
         // "reason" is the player's answer to "Why join PD?" and must survive review.
         const changed = await applyChange(req.user.id,
