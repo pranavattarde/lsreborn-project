@@ -44,7 +44,9 @@ async function initializeForms() {
     };
     const role = { character_name: 'VARCHAR(255)', irl_name: 'VARCHAR(255)' };
     const fields = {
-        pd: { ...role, experience: 'TEXT', reason: 'TEXT', scenario_cop: 'TEXT' },
+        pd: { ...role, experience: 'TEXT', reason: 'TEXT', scenario_cop: 'TEXT',
+            interview_at: 'VARCHAR(16)', interview_delivery: 'VARCHAR(20)',
+            interview_message_id: 'VARCHAR(32)', interview_retry_at: 'BIGINT DEFAULT 0' },
         ems: { ...role, medical_knowledge: 'TEXT', scenarios: 'TEXT' },
         staff: { experience: 'TEXT', weekly_hours: 'VARCHAR(120)', responsibilities: 'TEXT', definitions: 'TEXT', scenarios: 'TEXT' }
     };
@@ -52,6 +54,9 @@ async function initializeForms() {
         await ensure(name + '_applications', `id ${identity} PRIMARY KEY, discord_id VARCHAR(255), status VARCHAR(50) DEFAULT 'pending'`,
             { ...common, ...extra }, 'discord_id');
     }
+    // Existing approvals predate interview scheduling. Queue exactly once,
+    // without fabricating a date. Repeated initialization never resets delivery.
+    await db.query("UPDATE pd_applications SET interview_delivery='pending', interview_retry_at=0 WHERE status='approved' AND interview_delivery IS NULL AND interview_at IS NULL");
     await db.query(`INSERT ${pg ? '' : 'IGNORE '}INTO form_settings (form_name, is_open, type) VALUES
         ('whitelist', 1, 'quiz'), ('pd', 1, 'form'), ('ems', 1, 'form'), ('staff', 1, 'form')
         ${pg ? 'ON CONFLICT (form_name) DO NOTHING' : ''}`);
