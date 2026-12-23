@@ -18,6 +18,8 @@ const JobManagement = ({ user }) => {
     const [uiMessage, setUIMessage] = useState('');
     const [selectedApp, setSelectedApp] = useState(null);
     const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+    const [interviewApp, setInterviewApp] = useState(null);
+    const [interviewAt, setInterviewAt] = useState('');
 
     const isAdmin = user.isAdmin;
     const isAuthorized = user.isAdmin || user.isPDLead || user.isEMSLead;
@@ -76,7 +78,18 @@ const JobManagement = ({ user }) => {
         return () => controller.abort();
     }, [activeTab, isAuthorized, revision]);
 
-    const handleAction = async (id, status) => {
+    const offerInterview = app => {
+        setInterviewAt('');
+        setIsDetailModalOpen(false);
+        setInterviewApp(app);
+    };
+
+    const handleAction = async (id, status, date) => {
+        if (activeTab === 'pd' && status === 'approved' && !date) {
+            const app = apps.find(item => item.id === id);
+            if (app) offerInterview(app);
+            return;
+        }
         setLoading(true);
         try {
             const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}/${id}`, {
@@ -85,13 +98,18 @@ const JobManagement = ({ user }) => {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${getAuthToken()}`
                 },
-                body: JSON.stringify({ status })
+                body: JSON.stringify({ status, ...(date ? { interviewAt: date } : {}) })
             });
             if (!res.ok) {
                 const err = await res.json();
                 throw new Error(err.message || 'Action failed');
             }
-            setUIMessage(`${activeTab.toUpperCase()} application ${status} successfully!`);
+            const data = await res.json();
+            setInterviewApp(null);
+            if (activeTab === 'pd' && status === 'approved') {
+                setUIMessage(data.interviewDelivery === 'sent' ? 'PD interview scheduled and Discord notification sent!' :
+                    'PD interview saved. Discord delivery: ' + (data.interviewDelivery || 'pending') + '. Check the application card before sending anything manually.');
+            } else setUIMessage(`${activeTab.toUpperCase()} application ${status} successfully!`);
         } catch (e) {
             setUIMessage(`Error processing action: ${e.message}`);
         } finally {
@@ -306,6 +324,13 @@ const JobManagement = ({ user }) => {
                                         </div>
                                     </div>
 
+                                    {activeTab === 'pd' && app.status === 'approved' && (
+                                        <div className="text-sm text-gray-300 p-3 mb-3 rounded-lg border border-gray-700">
+                                            <p>{app.interview_at ? 'Interview: ' + app.interview_at.replace('T', ' ') + ' IST · MRPD' : 'Interview at MRPD · time not recorded'}</p>
+                                            <p className="text-xs text-gray-400">Discord: {app.interview_delivery || 'pending'}</p>
+                                        </div>
+                                    )}
+
                                     {/* Action Buttons */}
                                     <div className="flex flex-wrap items-center gap-3 mb-4">
                                         <button
@@ -334,6 +359,20 @@ const JobManagement = ({ user }) => {
                     )}
                 </div>
             )}
+
+            <Modal isOpen={Boolean(interviewApp)} onClose={() => { if (!loading) setInterviewApp(null); }} title="Schedule PD interview">
+                {interviewApp && <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (interviewAt && !loading) handleAction(interviewApp.id, 'approved', interviewAt); }}>
+                    <p className="text-gray-300">IC Name: <strong>{interviewApp.character_name}</strong> · Discord ID: {interviewApp.discord_id}</p>
+                    <label className="block text-sm text-gray-300">Interview date &amp; time (IST)
+                        <input type="datetime-local" required value={interviewAt} onChange={e => setInterviewAt(e.target.value)}
+                            className="block mt-2 w-full bg-gray-800 border border-gray-600 rounded-lg p-3 text-white" />
+                    </label>
+                    <p className="text-sm text-gray-400">The Discord bot will tag this applicant, include their IC name, scheduled time, MRPD location and formal attire reminder.</p>
+                    <button disabled={loading || !interviewAt} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg p-3 font-bold text-white" type="submit">
+                        Approve &amp; notify
+                    </button>
+                </form>}
+            </Modal>
 
             {/* DEPARTMENT APPLICATION DETAIL MODAL - ENHANCED */}
             <Modal
