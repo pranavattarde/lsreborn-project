@@ -1,5 +1,6 @@
 const db = require('./db');
 const roleWorker = require('./roleWorker');
+const pdInterview = require('./pdInterview');
 const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
@@ -57,6 +58,7 @@ function initialize() {
                 for (const route of Object.values(routers)) await route.initialize?.();
                 console.log('LSReborn database ready.');
                 roleWorker.start();
+                pdInterview.start();
             }
             initialized = true;
         } catch (err) {
@@ -108,6 +110,7 @@ async function stop() {
     clearTimeout(timer);
     await pending;
     await roleWorker.stop();
+    await pdInterview.stop();
     for (const router of Object.values(routers)) await router.stop?.();
     await db.end();
 }

@@ -85,11 +85,13 @@ test('management scopes leads, validates status, keeps motivation and records re
     assert.equal((await request('/management/settings/toggle', 'admin', { formName: 'pd', isOpen: 'open' })).status, 400);
     assert.equal((await request('/management/pd/9', 'lead', { status: 'other' }, 'PUT')).status, 400);
     const steps = connection(async () => [{ affectedRows: 1 }]);
-    const review = await request('/management/pd/9', 'lead', { status: 'approved', reason: 'reviewed' }, 'PUT');
+    assert.equal((await request('/management/pd/9', 'lead', { status: 'approved' }, 'PUT')).status, 400);
+    const date = '2099-12-24T00:40';
+    const review = await request('/management/pd/9', 'lead', { status: 'approved', reason: 'reviewed', interviewAt: date }, 'PUT');
     assert.equal(review.status, 200);
-    assert.match(steps[1].sql, /SET status = \?, review_reason = \? WHERE id = \? AND status = 'pending'/);
-    assert.match(steps[1].sql, /AND discord_id <> \?/);
-    assert.deepEqual(steps[1].values, ['approved', 'reviewed', '9', '2']);
+    assert.match(steps[1].sql, /SET status='approved', review_reason=\?, interview_at=\?, interview_delivery='pending'/);
+    assert.match(steps[1].sql, /AND discord_id<>\?/);
+    assert.deepEqual(steps[1].values, ['reviewed', date, '9', '2']);
     assert.match(steps[2].sql, /staff_audit/);
     assert.deepEqual(steps.slice(-2), ['commit', 'release']);
     connection(async () => [{ affectedRows: 0 }]);

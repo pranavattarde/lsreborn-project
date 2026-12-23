@@ -432,7 +432,7 @@ async function exerciseRoutes(t, engine, env) {
             const review = path + '/' + saved.id;
             await expect(403, review, 'allowlisted', { status: 'approved' }, 'PUT');
             await expect(200, review, manager, { status: 'rejected', reason: 'test feedback' }, 'PUT');
-            await expect(409, review, manager, { status: 'approved' }, 'PUT');
+            await expect(409, review, manager, { status: 'approved', ...(name === 'pd' ? { interviewAt: '2099-12-24T00:40' } : {}) }, 'PUT');
             const after = (await expect(200, path, manager)).find(row => row.id === saved.id);
             assert.equal(after.review_reason, 'test feedback');
             if (name === 'pd') assert.equal(after.reason, answers.whyJoinPD);
