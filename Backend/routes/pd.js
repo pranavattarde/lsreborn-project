@@ -44,19 +44,6 @@ router.stop = async () => { operations.stop(); await book.stop(); await worker.s
 router.use((req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 const ready = async (req,res,next) => { await initialize(); next(); };
 
-// Single-use content-bound authorization for the initial website snapshot.
-// Only the exact private payload including a random 256-bit nonce can be accepted.
-// A replay cannot replace edited records. Retire immediately after migration.
-router.post('/import-snapshot',async (req,res) => {
-    const digest=require('node:crypto').createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex');
-    if(!websiteOnly || digest!=='c8c950bfab30cee6de93087c4e584850e838c0e893c9dcd674f0e6b72f4f7d09')return res.sendStatus(404);
-    await initialize();
-    const summary=await book.importOnce(req.body.tabs);
-    const state=await storage.directory('system',{});
-    res.status(201).json({...summary,openLspd:state.slots.filter(s=>s.department==='LSPD'&&s.state==='available').length,
-        nextBadge:state.nextBadge});
-});
-
 const bridge = express.Router();
 bridge.use(delivery.bridgeOnly, ready);
 bridge.post('/pull', async (req,res) => res.json({ items:await delivery.pull() }));
