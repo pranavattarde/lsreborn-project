@@ -8,29 +8,28 @@ const { requireThat } = require('../pd/personnel');
 const storage = require('../pd/storage');
 const delivery = require('../pd/delivery');
 const discord = require('../pd/discord');
-const sheets = require('../pd/sheets');
-const mdt = require('../pd/mdt').createMdtRouter({ getActor:req => req.user.id });
+const {websiteOnly, workspace} = require('../pd/workspace');
+const book = require('../pd/book');
+const government = require('../government');
+const operations = require('../pd/operations');
+const mdt = websiteOnly ? require('../pd/mdt/website').createWebsiteMdt()
+    : require('../pd/mdt').createMdtRouter({ getActor:req => req.user.id });
 
 const router = express.Router();
-let cached, initializing;
-function invalidate() { cached = undefined; }
-const worker = delivery.worker(invalidate);
-async function fresh() {
-    requireThat(sheets.configured(), 'Connect the roster sheet before changing personnel.', 503);
-    try {
-        const rows = await sheets.readRoster();
-        requireThat(rows?.length, 'No roster positions were found.', 503);
-        return rows;
-    } catch {
-        invalidate();
-        requireThat(false, 'Roster unavailable. Check the Sheets connection and layout.', 503);
-    }
-}
-
+let initializing;
+const worker = delivery.worker();
 async function initialize() {
     if (!initializing) {
-        initializing = storage.initialize().then(() => {
-            if (sheets.configured() || delivery.gameConfigured()) worker.wake();
+        initializing = storage.initialize().then(async () => {
+            await operations.initialize();
+            await mdt.initialize?.();
+            if (!websiteOnly) {
+                await government.initialize();
+                government.start();
+                operations.start();
+                book.start();
+                worker.wake();
+            }
         }).catch(error => { initializing = null; throw error; });
     }
     return initializing;
@@ -39,19 +38,30 @@ async function initialize() {
 router.initialize = async () => {
     // A recovered server can be talking to a replacement database.
     initializing = null;
-    invalidate();
     await initialize().catch(() => console.warn('[PD] Local registry not ready. Will retry on access.'));
 };
-router.stop = async () => { await worker.stop(); await mdt.stop(); };
+router.stop = async () => { operations.stop(); await book.stop(); await worker.stop(); await mdt.stop?.(); await government.stop(); };
 router.use((req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 const ready = async (req,res,next) => { await initialize(); next(); };
+
+// Single-use content-bound authorization for the initial website snapshot.
+// Only the exact private payload including a random 256-bit nonce can be accepted.
+// A replay cannot replace edited records. Retire immediately after migration.
+router.post('/import-snapshot',async (req,res) => {
+    const digest=require('node:crypto').createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex');
+    if(!websiteOnly || digest!=='c8c950bfab30cee6de93087c4e584850e838c0e893c9dcd674f0e6b72f4f7d09')return res.sendStatus(404);
+    await initialize();
+    const summary=await book.importOnce(req.body.tabs);
+    const state=await storage.directory('system',{});
+    res.status(201).json({...summary,openLspd:state.slots.filter(s=>s.department==='LSPD'&&s.state==='available').length,
+        nextBadge:state.nextBadge});
+});
 
 const bridge = express.Router();
 bridge.use(delivery.bridgeOnly, ready);
 bridge.post('/pull', async (req,res) => res.json({ items:await delivery.pull() }));
 bridge.post('/ack', async (req,res) => {
     await delivery.acknowledge(req.body);
-    invalidate();
     res.json({ok:true});
 });
 bridge.use((req,res) => res.sendStatus(404));
@@ -74,16 +84,30 @@ router.use(async (req, res, next) => {
     next();
 });
 
-router.use('/mdt', mdt);
 router.use(ready);
-router.get('/state', async (req,res) => {
-    if (sheets.configured() && (!cached || cached.expires < Date.now())) {
-        cached = {expires:Date.now()+15000, promise:fresh().catch(() => null)};
+router.get('/workspace', (req,res) => res.json({workspace}));
+router.use((req,res,next)=>{
+    if(!['GET','HEAD'].includes(req.method)){
+        requireThat(req.body?.workspace===workspace,'Your PD workspace changed. Reload the portal before saving.');
+        if(!websiteOnly)delete req.body.workspace;
     }
-    const rows = sheets.configured() ? await cached.promise : null;
-    const sync = { sheet:!!rows, discord:discord.configured(), game:delivery.gameConfigured(),
-        rosterReady:!!rows && delivery.gameConfigured() };
-    const state = await storage.directory(req.user.id, rows, sync);
+    next();
+});
+router.use('/mdt',mdt);
+operations.routes(router);
+router.get('/records',async(req,res)=>res.json(await book.read()));
+router.post('/records',async(req,res)=>res.json(await book.edit(req.body,req.user.id)));
+router.post('/roster',async(req,res)=>{
+    const event=await storage.editOfficer(req.user.id,req.body);
+    if(!websiteOnly)worker.wake();
+    res.json({id:event.id,message:'Roster saved. Badge #'+event.badge+' · Callsign '+event.callsign+'.'});
+});
+router.post('/test-interviews',async(req,res)=>res.status(201).json(await storage.createTestInterview(req.user.id,req.body)));
+router.get('/state', async (req,res) => {
+    const state = await storage.directory(req.user.id, {
+        discord:!websiteOnly && discord.configured(), game:!websiteOnly && delivery.gameConfigured(),
+        government:!websiteOnly && government.status().enabled
+    });
     const documentId = process.env.PD_SOP_DOCUMENT_ID?.trim();
     if (/^[a-zA-Z0-9_-]{16,150}$/.test(documentId || '')) {
         state.sop = 'https://docs.google.com/document/d/' + documentId + '/edit?tab=t.0';
@@ -91,17 +115,17 @@ router.get('/state', async (req,res) => {
     res.json(state);
 });
 async function apply(req, res, args) {
-    if (args.action !== 'decline') requireThat(delivery.gameConfigured(), 'Configure the FiveM bridge before changing the roster.', 503);
-    if (['appoint','decline','fire'].includes(args.action)) {
+    if (!websiteOnly && args.action !== 'decline') requireThat(delivery.gameConfigured(), 'Configure the FiveM bridge before changing the roster.', 503);
+    if (!websiteOnly && ['appoint','decline','fire'].includes(args.action)) {
         requireThat(discord.configured(), 'Configure the LSReborn Discord bot first.', 503);
     }
-    const event = await storage.commit({ ...args, actorId:req.user.id, body:req.body }, fresh);
-    invalidate();
-    worker.wake();
-    res.status(202).json({id:event.id, message:'Decision recorded. Follow delivery status in Management.'});
+    const event = await storage.commit({ ...args, actorId:req.user.id, body:req.body });
+    if(!websiteOnly)worker.wake();
+    const summary = event.action==='appoint' ? ' Badge #'+event.badge+' · '+event.department+' '+event.rank+' · '+event.callsign+'.' : '';
+    res.status(202).json({id:event.id,message:(websiteOnly?'Saved in the website test workspace.':'Decision recorded. Check Activity for delivery status.')+summary});
 }
 router.post('/interviews/:id', (req,res) => {
-    requireThat(/^[1-9]\d{0,9}$/.test(req.params.id) && Number(req.params.id) <= 2147483647 &&
+    requireThat(/^-?[1-9]\d{0,9}$/.test(req.params.id) && Math.abs(Number(req.params.id)) <= 2147483647 && (websiteOnly||Number(req.params.id)>0) &&
         ['appoint','decline'].includes(req.body.outcome), 'Invalid interview response.', 400);
     return apply(req, res, { action:req.body.outcome, applicationId:Number(req.params.id) });
 });
@@ -113,7 +137,6 @@ router.post('/officers/:discordId/:action', (req,res) => {
 router.post('/events/:id/retry', async (req,res) => {
     requireThat(/^[a-f0-9]{24}$/.test(req.params.id), 'Invalid event.', 400);
     await storage.retry(req.params.id,req.user.id);
-    invalidate();
     worker.wake();
     res.status(202).json({message:'Retry scheduled.'});
 });

@@ -2,16 +2,21 @@ import { useContext, useState } from 'react';
 import {
   ArrowRight, BookOpen, Car, ChevronLeft, ChevronRight, ClipboardList, FileSearch,
   FileText, Fingerprint, FolderOpen, Gavel, Megaphone, Pencil, Plus, RadioTower,
-  Scale, ScanLine, Search, Send, Siren, Users, WifiOff
+  Scale, ScanLine, Search, Send, Siren, Users, WifiOff, Archive, ArchiveRestore,
+  Database, History, ChevronDown
 } from 'lucide-react';
 import { PDContext, useCommand, useResource } from './api';
 import { Drawer, Empty, Problem, Refresh, SearchBox, Status, Success } from './shared';
+import './mdt.css';
 
 const icons = {
   reports: FileText, cases: FolderOpen, bolos: Siren, warrants: Gavel, citizens: Users,
   vehicles: Car, weapons: ScanLine, evidence: Fingerprint, charges: Scale, bulletins: Megaphone, sop: BookOpen
 };
 const date = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+const timestamp = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata'
+});
 function when(value) {
   return value && !Number.isNaN(Date.parse(value)) ? date.format(new Date(value)) : '';
 }
@@ -21,14 +26,18 @@ export default function MDT() {
   const [current, setCurrent] = useState('');
   const { visit } = useContext(PDContext);
   const active = data?.modules.find(m => m.key === current) || data?.modules[0];
+  const local = data?.mode === 'website';
   return <>
     <div className="pd-title">
       <h2>Mobile Data Terminal</h2>
       {data && <span className="pd-label" data-muted={!data.configured}>
-        <i />{!data.configured ? 'Not connected' : data.writable ? 'Read and write' : 'Read only'}
+        <i />{local ? 'Website database' : !data.configured ? 'Not connected' : data.writable ? 'Read and write' : 'Read only'}
       </span>}
-      <Refresh onClick={refresh} busy={loading} label="Refresh FiveM connection" />
+      <Refresh onClick={refresh} busy={loading} label={local ? 'Refresh website MDT' : 'Refresh FiveM connection'} />
     </div>
+    {local && <p className="pd-mdt-note"><Database size={18} aria-hidden />
+      PD managers share these records on the website. Changes stay here and won’t be sent to FiveM or Discord.
+    </p>}
     {loading && <Status label="Checking the MDT connection" />}
     <Problem error={error} retry={refresh} />
     {data && (!data.configured ? <div className="pd-offline">
@@ -60,18 +69,21 @@ export default function MDT() {
           {data.modules.map(m => <option value={m.key} key={m.key}>{m.label}</option>)}
         </select>
       </label>
-      <Records key={active.key} module={active} writable={data.writable} />
+      <Records key={active.key + (local ? '-web' : '-game')} module={active} writable={data.writable} local={local} />
     </div> : <Empty icon={ClipboardList} title="No MDT sections available" />)}
   </>;
 }
 
-function Records({ module, writable }) {
+function Records({ module, writable, local }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [dialog, setDialog] = useState(null);
+  const [archived, setArchived] = useState(false);
   const path = '/mdt/' + encodeURIComponent(module.key);
-  const { data, loading, error, refresh } = useResource(path + '?' + new URLSearchParams({ q: query, page }));
+  const params = new URLSearchParams({ q: query, page });
+  if (archived) params.set('archived', '1');
+  const { data, loading, error, refresh } = useResource(path + '?' + params);
   function filter(value) {
     setQuery(value.trim());
     setPage(1);
@@ -81,8 +93,14 @@ function Records({ module, writable }) {
   return <div className="pd-records">
     <div className="pd-toolbar">
       <h3>{module.label}</h3>
-      {create && <button type="button" className="pd-btn" onClick={() => setDialog({ mode: 'create' })}><Plus size={17} />New record</button>}
+      <div className="pd-actions">
+        {local && <button type="button" className="pd-link" aria-pressed={archived} onClick={() => {
+          setArchived(!archived); setPage(1);
+        }}><Archive size={16} />{archived ? 'Current records' : 'Archive'}</button>}
+        {create && !archived && <button type="button" className="pd-btn" onClick={() => setDialog({ mode: 'create' })}><Plus size={17} />New record</button>}
+      </div>
     </div>
+    {archived && <p className="pd-caption">Archived records · Open a record to restore it.</p>}
     <form className="pd-find" onSubmit={event => { event.preventDefault(); filter(search); }}>
       <SearchBox label={'Search ' + module.label.toLowerCase()} value={search} onChange={setSearch} onClear={() => filter('')} />
       <button type="submit" className="pd-secondary">Search</button>
@@ -97,14 +115,15 @@ function Records({ module, writable }) {
           <button onClick={() => setDialog({ mode: 'view', id: item.id })}>
             <div>
               <strong>{item.title || '#' + item.id}</strong>
-              {item.subtitle && <small>{item.subtitle}</small>}
+              {(item.subtitle || local) && <small>{local ? ['#' + item.id, item.subtitle].filter(Boolean).join(' · ') : item.subtitle}</small>}
             </div>
             {item.status && <span className="pd-tag">{item.status}</span>}
             {item.updatedAt && <time dateTime={item.updatedAt}>{when(item.updatedAt)}</time>}
             <ChevronRight size={18} aria-hidden />
           </button>
         </li>)}
-      </ul> : <Empty icon={query ? Search : FileSearch} title={query ? 'No matching records' : 'No records to display'}>
+      </ul> : <Empty icon={query ? Search : FileSearch} title={query ? 'No matching records' : archived ? 'Archive is empty' : 'No records to display'}>
+        {local && !archived && !query && <p>Use New record to add your first entry in this section.</p>}
         {query && <button type="button" className="pd-link" onClick={() => { setSearch(''); filter(''); }}>Clear search</button>}
       </Empty>}
       {(page > 1 || data.hasMore) && <div className="pd-pagination">
@@ -113,58 +132,139 @@ function Records({ module, writable }) {
         <button type="button" className="pd-link" disabled={!data.hasMore} onClick={() => setPage(page + 1)}>Next<ChevronRight size={15} /></button>
       </div>}
     </>}
-    {dialog && <RecordDialog path={path} module={module} dialog={dialog} edit={edit}
-      close={() => setDialog(null)} onSave={refresh} />}
+    {dialog && <RecordDialog path={path} module={module} dialog={dialog} edit={edit} local={local}
+      close={() => setDialog(null)} onSave={next => {
+        if (local && dialog.mode === 'create') {
+          setSearch(''); filter('');
+        } else if (local && data?.items.length === 1 && next.archived !== archived && page > 1) setPage(page - 1);
+        refresh();
+      }} />}
   </div>;
 }
 
-function RecordDialog({ path, module, dialog, edit, close, onSave }) {
+function RecordDialog({ path, module, dialog, edit, close, onSave, local }) {
   const [saved, setSaved] = useState(null);
   const [id, setId] = useState(dialog.id);
   const [editing, setEditing] = useState(dialog.mode === 'create');
   const endpoint = id != null ? path + '/' + encodeURIComponent(id) : null;
   const { data, error, loading, refresh } = useResource(saved ? null : endpoint);
   const record = saved || data;
+  const [logOpen, setLogOpen] = useState(false);
+  const archiveCommand = useCommand();
+  function update(next) {
+    setId(next.id);
+    setSaved(next);
+    setEditing(false);
+    setLogOpen(false);
+    onSave(next);
+  }
+  function reload() {
+    setSaved(null);
+    setEditing(false);
+    setLogOpen(false);
+    refresh();
+  }
   if (editing) {
     return <Editor module={module} record={record} endpoint={endpoint || path}
       close={close} cancel={() => record ? setEditing(false) : close()}
-      saved={next => { setId(next.id); setSaved(next); setEditing(false); onSave(); }}
-      reload={() => { setSaved(null); setEditing(false); refresh(); }} />;
+      local={local} saved={update} reload={reload} />;
   }
-  return <Drawer title={record?.title || 'Record details'} eyebrow={module.label} onClose={close}>
+  return <Drawer title={record?.title || 'Record details'} eyebrow={module.label} onClose={close} pending={archiveCommand.pending}>
     {loading && <Status label="Opening record" />}
     <Problem error={error} retry={refresh} />
-    <Success message={saved && 'Record saved to the MDT.'} />
-    {record && <>
+    <Success message={saved && (local ? 'Saved to the website MDT.' : 'Record saved to the MDT.')} />
+    {record && local !== (record.workspace === 'website') ? <p role="alert">The MDT connection changed. Close this record and refresh the terminal.</p> : record && <>
       <div className="pd-toolbar">
-        <span className="pd-caption">#{record.id} {record.updatedAt && '· ' + when(record.updatedAt)}</span>
-        {edit && <button type="button" className="pd-btn" onClick={() => setEditing(true)}><Pencil size={16} />Edit record</button>}
+        <span className="pd-caption">#{record.id} {record.updatedAt && '· ' + when(record.updatedAt)}{record.archived && ' · Archived'}</span>
+        {edit && !record.archived && <button type="button" className="pd-btn" disabled={archiveCommand.pending}
+          onClick={() => setEditing(true)}><Pencil size={16} />Edit record</button>}
       </div>
       {record.subtitle && <p className="pd-caption">{record.subtitle}</p>}
       {record.status && <span className="pd-tag">{record.status}</span>}
-      <dl className="pd-details">
-        {record.details.map((detail, i) => <div key={i}>
-          <dt>{detail.label}</dt><dd>{detail.value || '—'}</dd>
-        </div>)}
-      </dl>
+      <Fields items={record.details} />
+      {local && <>
+        <button type="button" className="pd-link" aria-expanded={logOpen} onClick={() => setLogOpen(open => !open)}>
+          <History size={16} />{module.key === 'reports' ? 'Signed addenda and history' : 'Record history'} · {record.version}
+        </button>
+        {logOpen && <RevisionList endpoint={endpoint} />}
+        {edit && <ArchiveRecord key={record.version} command={archiveCommand} record={record} endpoint={endpoint} reload={reload} save={update} />}
+      </>}
     </>}
   </Drawer>;
 }
 
-function Editor({ module, record, endpoint, close, cancel, saved, reload }) {
+function Fields({ items }) {
+  return <dl className="pd-details">
+    {items.map((detail, i) => <div key={i}>
+      <dt>{detail.label}</dt><dd>{detail.value || '—'}</dd>
+    </div>)}
+  </dl>;
+}
+
+function RevisionList({ endpoint }) {
+  const [page, setPage] = useState(1);
+  const { data, loading, error, refresh } = useResource(endpoint + '/history?page=' + page);
+  return <section className="pd-mdt-history" aria-label="Record history">
+    {loading && <Status label="Opening history" />}
+    <Problem error={error} retry={refresh} />
+    {data && <>
+      <ol>{data.items.map(entry => <li key={entry.revision}>
+        <details open={entry.operation === 'addendum' || undefined}>
+          <summary>
+            <span><b>v{entry.revision} · {entry.operation}</b> · {entry.actor}
+              <time dateTime={entry.at}>{timestamp.format(new Date(entry.at))} IST</time>
+            </span>
+            <ChevronDown size={16} aria-hidden />
+          </summary>
+          <p className="pd-caption">Discord ID {entry.actorId}</p>
+          {!!entry.changes.length && <Fields items={entry.changes} />}
+        </details>
+      </li>)}</ol>
+      {(page > 1 || data.hasMore) && <div className="pd-pagination">
+        <button type="button" className="pd-link" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button>
+        <span>Page {page}</span>
+        <button type="button" className="pd-link" disabled={!data.hasMore} onClick={() => setPage(page + 1)}>Older</button>
+      </div>}
+    </>}
+  </section>;
+}
+
+function ArchiveRecord({ record, endpoint, save, reload, command }) {
+  const { submit, pending, error } = command;
+  const [confirm, setConfirm] = useState(false);
+  const verb = record.archived ? 'Restore' : 'Archive';
+  const Icon = record.archived ? ArchiveRestore : Archive;
+  return <section className="pd-mdt-archive">
+    <Problem error={error} write retry={error?.code === 'conflict' ? reload : undefined} action="Reload record" />
+    {!confirm ? <button type="button" className="pd-link" onClick={() => setConfirm(true)}><Icon size={16} />{verb} record</button> : <>
+      <p>{verb} this record for all PD managers? Its history will be kept.</p>
+      <div className="pd-actions">
+        <button type="button" className="pd-secondary" disabled={pending} onClick={() => submit(endpoint, {
+          workspace: 'website', archived: !record.archived, version: record.version
+        }, save, 'PATCH')}>{pending ? 'Saving…' : verb + ' record'}</button>
+        <button type="button" className="pd-link" disabled={pending} onClick={() => setConfirm(false)}>Cancel</button>
+      </div>
+    </>}
+  </section>;
+}
+
+function Editor({ module, record, endpoint, close, cancel, saved, reload, local }) {
   const fields = record ? module.editFields : module.createFields;
   const { submit, error, pending } = useCommand();
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(f => [f.key, record?.values?.[f.key] ?? ''])));
   const [discarding, setDiscarding] = useState(false);
-  const conflict = error?.status === 409 && record;
+  const conflict = error?.code === 'conflict' && record;
   const changed = fields.some(f => values[f.key] !== (record?.values?.[f.key] ?? ''));
   function save(event) {
     event.preventDefault();
-    submit(endpoint, record ? { values, version: record.version } : { values }, saved, record ? 'PATCH' : 'POST');
+    const body = record ? { values, version: record.version } : { values };
+    if (local) body.workspace = 'website';
+    submit(endpoint, body, saved, record ? 'PATCH' : 'POST');
   }
   return <Drawer title={record ? 'Edit record' : 'New record'} eyebrow={module.label}
     onClose={() => changed ? setDiscarding(true) : close()} pending={pending}>
     <form onSubmit={save} className="pd-form" autoComplete="off">
+      {local && <p className="pd-caption">Website records only. Use fictional in-character details.</p>}
       {fields.map(field => {
         const props = {
           value: values[field.key], required: field.required, disabled: pending,
@@ -176,7 +276,10 @@ function Editor({ module, record, endpoint, close, cancel, saved, reload }) {
             <option value="">Choose {field.label.toLowerCase()}</option>
             {field.options.map(option => <option key={option} value={option}>{option}</option>)}
           </select> : field.type === 'textarea' ? <textarea rows={5} maxLength={field.maxLength} {...props} /> :
-            <input type="text" maxLength={field.maxLength} {...props} />}
+            <input type={field.type === 'date' ? 'date' : 'text'} maxLength={field.maxLength}
+              inputMode={field.type === 'number' ? 'numeric' : undefined} {...props} />}
+          {local && ['report_id','reportId','case_id'].includes(field.key) &&
+            <small>Use the number shown beside an existing {field.key === 'case_id' ? 'case' : 'report'}.</small>}
         </label>;
       })}
       <Problem error={error} write />

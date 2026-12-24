@@ -61,7 +61,8 @@ function roster(rows, officers, pending) {
         const linkable = Boolean(rows && exists && !known && !slot.reserved && !syncing && callsign
             && slot.icName && positive(slot.badge) && (!/^\d+$/.test(slot.discordId) || snowflake(slot.discordId))
             && !officers.some(o => o.badge === slot.badge || o.discordId === slot.discordId));
-        return { department, rank, row, callsign, officer, state, linkable };
+        return { department, rank, row, callsign, officer, state, linkable,
+            status:slot.status || '', units:slot.units || [], legacyHandle:slot.legacyHandle || '' };
     });
 }
 
@@ -73,10 +74,10 @@ function nextBadge(rows, officers, cursor) {
 }
 
 function decision({ action, body, actorId, subject, application, rows, officers, pending, cursor }) {
-    requireThat(['appoint', 'decline', 'strike', 'transfer', 'fire', 'link'].includes(action), 'Invalid decision.', 400);
+    requireThat(['appoint', 'decline', 'strike', 'transfer', 'fire', 'link', 'overturn', 'assign', 'correct'].includes(action), 'Invalid decision.', 400);
     const interview = action === 'appoint' || action === 'decline';
     if (interview) requireThat(application?.status === 'approved', 'Only approved PD applications can receive an interview result.');
-    const discordId = interview ? application.discord_id : action === 'link' ? body.discordId : subject;
+    const discordId = interview ? application.discord_id : ['link','assign'].includes(action) ? body.discordId : subject;
     requireThat(snowflake(discordId), 'A valid Discord ID is required.', 400);
     requireThat(actorId !== discordId, 'Another PD manager must handle your own record.', 403);
     const reason = text(body.reason);
@@ -86,24 +87,24 @@ function decision({ action, body, actorId, subject, application, rows, officers,
         id: randomBytes(12).toString('hex'), createdAt: new Date().toISOString(),
         action, actorId, discordId, reason, applicationId: application?.id ?? null, previous: null,
     };
-    if (interview) {
-        event.icName = text(application.character_name);
+    if (interview || action === 'assign') {
+        event.icName = text(application?.character_name ?? body.icName);
         requireThat(event.icName && event.icName.length <= 100 && !/^\d+$/.test(event.icName), 'The approved application must have a valid character name.');
         if (action === 'decline') return event;
     }
 
-    requireThat(rows?.length, 'The roster is unavailable. Reconnect Google Sheets before changing personnel.', 503);
+    requireThat(rows?.length, 'The roster is unavailable. Check the website records before changing personnel.', 503);
     const current = officers.find(o => o.discordId === discordId);
     requireThat(!pending.some(e => e.discordId === discordId), 'A previous change is still syncing for this officer.');
     const slots = roster(rows, officers, pending);
     const matches = s => s.callsign === body.callsign && s.rank === body.rank && s.department === body.department;
     const target = slots.find(matches);
     const source = rows.find(matches);
-    if (['appoint','transfer','link'].includes(action)) {
+    if (['appoint','transfer','link','assign'].includes(action)) {
         requireThat(target?.callsign && (action === 'link' ? target.state === 'reserved' : target.state === 'available'),
             'This rank or callsign is unavailable. Refresh the roster and choose an open slot.');
     }
-    if (action === 'appoint' || action === 'link') {
+    if (['appoint','link','assign'].includes(action)) {
         const citizenId = text(body.citizenId);
         requireThat(citizen(citizenId), 'Enter the correct FiveM citizen ID.', 400);
         requireThat(!current?.callsign && (!current || current.citizenId === citizenId),
@@ -134,6 +135,20 @@ function decision({ action, body, actorId, subject, application, rows, officers,
             && body.expectedStrikes === current.strikes, 'The officer record changed. Refresh and review it before proceeding.');
         Object.assign(event, current, { row: previous.row, previous: { ...current, row: previous.row } });
         if (action === 'transfer') requireThat(['M','F'].includes(event.sex), 'Complete the officer sex field before transferring.');
+        if (['correct','transfer'].includes(action) && body.icName !== undefined) {
+            const name=text(body.icName);
+            requireThat(name && name.length<=100 && !/^\d+$/.test(name) && ['M','F'].includes(body.sex),
+                'Enter a valid name and sex.',400);
+            requireThat(!rows.some(r=>r.callsign!==event.callsign && text(r.icName).toLowerCase()===name.toLowerCase()),
+                'Another officer already has this character name.');
+            event.icName=name;
+            event.sex=body.sex;
+        }
+        if (action === 'overturn') {
+            requireThat(current.strikes > 0, 'There are no active strikes to remove.');
+            event.strikes -= 1;
+            event.amount = -1;
+        }
         if (action === 'strike') {
             requireThat(Number.isInteger(body.amount) && body.amount >= 1 && body.amount <= 3,
                 'Choose one, two or three strikes.', 400);
@@ -142,7 +157,7 @@ function decision({ action, body, actorId, subject, application, rows, officers,
             event.amount = body.amount;
         }
     }
-    if (['appoint','link','transfer'].includes(action)) {
+    if (['appoint','link','assign','transfer'].includes(action)) {
         const { department, rank, callsign, row } = target;
         Object.assign(event, { department, rank, callsign, row });
     }

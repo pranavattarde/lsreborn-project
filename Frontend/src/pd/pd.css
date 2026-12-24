@@ -393,3 +393,14 @@
   .pd-connections svg{width:12px}
   .pd-find .pd-refresh{display:none}
 }
+.pd-mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:0 0 24px;color:var(--cyan);font-size:13px;font-weight:700}
+.pd-mode i{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor}
+.pd-mode span{color:#a9bfd1;font-weight:450}
+@media(max-width:740px){.pd-nav .pd-reviews{display:none}}
+@media(max-width:580px){
+  .pd-nav a{flex-direction:column;justify-content:center;gap:5px;padding:0 1px;font-size:clamp(11px,3.4vw,14px)}
+  .pd-mode span{font-size:12px;line-height:1.5}
+}
+.pd-ui .pd-form .pd-repair{display:flex;flex-direction:row;gap:12px;align-items:center;line-height:1.5}
+.pd-ui .pd-repair input[type=checkbox]{appearance:auto;width:18px;height:18px;min-height:0;flex-shrink:0;accent-color:var(--cyan)}
+.pd-ui .pd-toolbar:has(.pd-btn){flex-wrap:wrap;row-gap:12px}

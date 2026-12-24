@@ -3,26 +3,41 @@
 const db = require('../db');
 const { transaction } = require('../operations');
 const { recordAudit } = require('../audit');
+const { table, websiteOnly } = require('./workspace');
+const book = require('./book');
+const { gameConfigured } = require('./delivery');
+const { randomInt } = require('node:crypto');
 const { decision, roster, nextBadge, requireThat } = require('./personnel');
 
 const suffix = db.isPostgres ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
+// SQL identifiers below are chosen only by the server's fixed workspace setting.
+function scoped(conn) {
+    return { query:(sql,args) => conn.query(sql.replace(/\bpd_(registry|officers|decisions|delivery)\b/g,
+        (_,name)=>table(name)),args) };
+}
 async function initialize() {
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_registry (
+    await book.initialize();
+    const local=scoped(db);
+    if(websiteOnly)await db.query(`CREATE TABLE IF NOT EXISTS pd_web_interviews (
+        id INT PRIMARY KEY,discord_id VARCHAR(20) NOT NULL, character_name VARCHAR(100) NOT NULL,
+        interview_at VARCHAR(16), created_ms BIGINT NOT NULL
+    )${suffix}`);
+    await local.query(`CREATE TABLE IF NOT EXISTS pd_registry (
         id INT PRIMARY KEY, revision INT NOT NULL, next_badge INT NOT NULL
     )${suffix}`);
-    await db.query(`INSERT ${db.isPostgres ? '' : 'IGNORE '}INTO pd_registry (id,revision,next_badge)
+    await local.query(`INSERT ${db.isPostgres ? '' : 'IGNORE '}INTO pd_registry (id,revision,next_badge)
         VALUES (1,0,1015) ${db.isPostgres ? 'ON CONFLICT (id) DO NOTHING' : ''}`);
     // A discharged officer keeps this row permanently. NULL releases the live slot.
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_officers (
+    await local.query(`CREATE TABLE IF NOT EXISTS pd_officers (
         discord_id VARCHAR(20) PRIMARY KEY, citizen_id VARCHAR(50) UNIQUE NOT NULL,
         badge INT UNIQUE NOT NULL, callsign VARCHAR(12) UNIQUE, department VARCHAR(12),
         rank_name VARCHAR(100), ic_name VARCHAR(255) NOT NULL, sex VARCHAR(16), strikes SMALLINT NOT NULL
     )${suffix}`);
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_decisions (
+    await local.query(`CREATE TABLE IF NOT EXISTS pd_decisions (
         seq_no INT PRIMARY KEY, event_id CHAR(24) NOT NULL UNIQUE, application_id INT UNIQUE,
         payload TEXT NOT NULL
     )${suffix}`);
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_delivery (
+    await local.query(`CREATE TABLE IF NOT EXISTS pd_delivery (
         event_id CHAR(24) NOT NULL, destination VARCHAR(10) NOT NULL,
         state VARCHAR(10) NOT NULL, attempts INT NOT NULL, due_ms BIGINT NOT NULL,
         issue VARCHAR(60), PRIMARY KEY (event_id,destination),
@@ -43,31 +58,40 @@ async function records(conn) {
     return { officers, pending: outstanding.map(e => JSON.parse(e.payload)) };
 }
 
-async function directory(actor, rows, sync) {
-    const { officers, pending } = await records(db);
-    const { next_badge } = await registry(db);
-    const [apps] = await db.query(`SELECT a.id,a.discord_id,a.character_name,a.submitted_at FROM pd_applications a
+async function directory(actor, sync) {
+    const conn=scoped(db);
+    const b=await book.read();
+    const { officers, pending } = await records(conn);
+    const rows=book.layout(b.tabs,officers);
+    const { next_badge } = await registry(conn);
+    const [apps] = await conn.query(`SELECT a.id,a.discord_id,a.character_name,a.submitted_at,a.interview_at FROM pd_applications a
         WHERE a.status='approved' AND a.discord_id<>? AND NOT EXISTS
         (SELECT 1 FROM pd_decisions d WHERE d.application_id=a.id) ORDER BY a.id DESC`, [actor]);
-    const [recent] = await db.query(`SELECT e.payload, d.destination, d.state, d.issue FROM
+    if(websiteOnly) {
+        const [tests]=await conn.query(`SELECT * FROM pd_web_interviews i WHERE NOT EXISTS
+            (SELECT 1 FROM pd_decisions d WHERE d.application_id=i.id) ORDER BY created_ms DESC`);
+        apps.unshift(...tests.map(a=>({...a,test:true,submitted_at:new Date(Number(a.created_ms)).toISOString()})));
+    }
+    const [recent] = await conn.query(`SELECT e.payload, d.destination, d.state, d.issue FROM
         (SELECT seq_no,event_id,payload FROM pd_decisions p WHERE EXISTS
           (SELECT 1 FROM pd_delivery t WHERE t.event_id=p.event_id AND t.state<>'sent')
           OR seq_no > (SELECT revision-100 FROM pd_registry WHERE id=1)) e
-        JOIN pd_delivery d ON d.event_id=e.event_id ORDER BY e.seq_no DESC`);
+        LEFT JOIN pd_delivery d ON d.event_id=e.event_id ORDER BY e.seq_no DESC`);
     const log = new Map();
     for (const row of recent) {
         const { previous, citizenId, ...event } = JSON.parse(row.payload);
         if (!log.has(event.id)) log.set(event.id, { ...event, delivery:{}, issues:{} });
         const entry = log.get(event.id);
-        entry.delivery[row.destination] = row.state;
+        if(row.destination)entry.delivery[row.destination] = row.state;
+        else entry.delivery.website='sent';
         if (row.issue) entry.issues[row.destination] = row.issue;
     }
     const history = [...log.values()];
     return {
-        slots: roster(rows, officers, pending),
-        applications:apps.map(a => ({id:a.id, discordId:a.discord_id, icName:a.character_name, submittedAt:a.submitted_at})),
-        nextBadge: rows ? nextBadge(rows, officers, next_badge) : null,
-        sync: { ...sync, pending:history.filter(e => Object.values(e.delivery).some(s => s !== 'sent')).length },
+        slots: roster(b.imported ? rows : null, officers, pending),
+        applications:apps.map(a => ({id:a.id, discordId:a.discord_id, icName:a.character_name, test:!!a.test, interviewAt:a.interview_at, submittedAt:a.submitted_at})),
+        nextBadge: b.imported ? nextBadge(rows, officers, next_badge) : null,
+        revision:b.version, websiteOnly, sync: { ...sync, websiteOnly, rosterReady:b.imported, backup:b.backup.enabled, pending:history.filter(e => Object.values(e.delivery).some(s => s !== 'sent')).length },
         history,
     };
 }
@@ -84,50 +108,91 @@ async function saveOfficer(conn, e, officers) {
     }
 }
 
-// Never hold a SQL lock during a network read. Compare the revision observed
-// BEFORE the fresh Sheets read with the locked revision to reject stale writers.
-async function commit({ actorId, applicationId, action, subject, body }, readFresh) {
-    const before = await registry(db);
-    const rows = action === 'decline' ? null : await readFresh();
-    return transaction(async conn => {
-        const locked = await registry(conn, true);
-        requireThat(locked.revision === before.revision, 'Another manager just changed the roster. Refresh and try again.');
-        let application;
-        if (applicationId) {
-            application = await one(conn, 'SELECT id,discord_id,character_name,status,interview_delivery,interview_retry_at FROM pd_applications WHERE id=? FOR UPDATE', [applicationId]);
-            requireThat(!await one(conn, 'SELECT event_id FROM pd_decisions WHERE application_id=?', [applicationId]),
-                'This application already has an interview result.');
-        }
-        const { officers, pending } = await records(conn);
-        const event = decision({ actorId, subject, application, body, action, officers, pending, rows, cursor:locked.next_badge });
-        if (application) {
-            // Either cancel the invitation before its final send, or wait
-            // for a bounded in-flight POST. A stale POST is never replayed.
-            const posting = application.interview_delivery === 'posting';
-            requireThat(!posting || Number(application.interview_retry_at) <= Date.now(),
-                'Discord is posting this interview invitation. Retry the result in 15 seconds.');
-            if (posting || ['pending','sending'].includes(application.interview_delivery)) {
-                await conn.query('UPDATE pd_applications SET interview_delivery=?, interview_retry_at=0 WHERE id=?',
-                    [posting ? 'unconfirmed' : 'superseded', applicationId]);
-            }
-        }
-        const revision = locked.revision + 1;
-        if (action !== 'decline') await saveOfficer(conn, event, officers);
-        await conn.query('UPDATE pd_registry SET revision=?,next_badge=? WHERE id=1',
-            [revision, action === 'appoint' ? Math.max(locked.next_badge, event.badge + 1) : locked.next_badge]);
-        await conn.query('INSERT INTO pd_decisions (seq_no,event_id,application_id,payload) VALUES (?,?,?,?)',
-            [revision, event.id, event.applicationId, JSON.stringify(event)]);
-        const destinations = action === 'decline' ? ['discord'] : ['sheet', 'game'];
-        if (['appoint', 'fire'].includes(action)) destinations.push('discord');
-        for (const target of destinations) {
-            await conn.query("INSERT INTO pd_delivery (event_id,destination,state,attempts,due_ms) VALUES (?,?,'pending',0,0)", [event.id,target]);
-        }
-        await recordAudit(conn, actorId, 'PD ' + action + ' ' + event.id + ' for ' + event.discordId);
-        return event;
+const testAccount=()=>'90'+String(randomInt(100000000,999999999))+String(randomInt(10000000,99999999));
+async function createTestInterview(actorId,{icName,discordId,interviewAt}){
+    requireThat(websiteOnly,'This action is only available in the website test workspace.',404);
+    requireThat(typeof icName==='string' && icName.trim().length>=2 && icName.trim().length<=100 &&
+        !/^\d+$/.test(icName.trim()),'Enter a character name.',400);
+    if(!discordId)discordId=testAccount();
+    requireThat(typeof discordId==='string' && /^\d{17,20}$/.test(discordId) && discordId!==actorId,
+        'Use a different account or leave the Discord ID empty.',400);
+    requireThat(!interviewAt || require('../pdInterview').validSchedule(interviewAt),'Choose a future time in IST.',400);
+    const id=-randomInt(1,2147483647);
+    await transaction(async conn=>{
+        await registry(scoped(conn),true);
+        const [[pending]]=await conn.query(`SELECT i.id FROM pd_web_interviews i WHERE discord_id=? AND NOT EXISTS
+            (SELECT 1 FROM pd_web_decisions d WHERE d.application_id=i.id)`,[discordId]);
+        requireThat(!pending,'This candidate already has a test interview.');
+        await conn.query('INSERT INTO pd_web_interviews(id,discord_id,character_name,interview_at,created_ms) VALUES(?,?,?,?,?)',
+            [id,discordId,icName.trim(),interviewAt||null,Date.now()]);
+        await recordAudit(conn,actorId,'PD test interview '+id);
     });
+    return {id,message:'Test candidate created. No interview invitation was sent.'};
 }
 
+// One lock per workspace serializes assignments and dependent operations.
+// No Discord, Sheets or game network requests occur inside this transaction.
+async function locked(work){
+    return transaction(async conn=>{
+        const sql=scoped(conn);
+        const gate=await registry(sql,true);
+        const b=await book.read(conn,true);
+        const data=await records(sql);
+        const rows=book.layout(b.tabs,data.officers);
+        return work({conn,sql,gate,b,rows,...data});
+    });
+}
+async function change(ctx,{ actorId, applicationId, action, subject, body }){
+    const {conn,sql,gate,b,rows,officers,pending}=ctx;
+    requireThat(action==='decline'||b.imported,'The website roster is being initialized. Refresh in a moment.',503);
+    let application;
+    if(applicationId){
+        const test=websiteOnly && Number(applicationId)<0;
+        application=await one(conn,test ?
+            "SELECT id,discord_id,character_name,'approved' AS status FROM pd_web_interviews WHERE id=? FOR UPDATE" :
+            'SELECT id,discord_id,character_name,status,interview_delivery,interview_retry_at FROM pd_applications WHERE id=? FOR UPDATE',[applicationId]);
+        requireThat(!await one(sql,'SELECT event_id FROM pd_decisions WHERE application_id=?',[applicationId]),
+            'This application already has an interview result.');
+    }
+    if(websiteOnly && ['appoint','link','assign'].includes(action)){
+        const id=application?.discord_id||body.discordId;
+        body={...body,citizenId:officers.find(o=>o.discordId===id)?.citizenId||body.citizenId||'WEB_'+id};
+    }
+    const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge});
+    if(action==='assign')event.action='link';
+    if(application && !websiteOnly){
+        const posting=application.interview_delivery==='posting';
+        requireThat(!posting || Number(application.interview_retry_at)<=Date.now(),
+            'Discord is posting this interview invitation. Retry the result in 15 seconds.');
+        if(posting||['pending','sending'].includes(application.interview_delivery)){
+            await conn.query('UPDATE pd_applications SET interview_delivery=?, interview_retry_at=0 WHERE id=?',
+                [posting?'unconfirmed':'superseded',applicationId]);
+        }
+    }
+    const revision=gate.revision+1;
+    if(action!=='decline'){
+        await saveOfficer(sql,event,officers);
+        book.updateAssignment(b.tabs,event);
+        await book.save(conn,b);
+    }
+    await sql.query('UPDATE pd_registry SET revision=?,next_badge=? WHERE id=1',
+        [revision,['appoint','assign'].includes(action)?Math.max(gate.next_badge,event.badge+1):gate.next_badge]);
+    await sql.query('INSERT INTO pd_decisions (seq_no,event_id,application_id,payload) VALUES (?,?,?,?)',
+        [revision,event.id,event.applicationId,JSON.stringify(event)]);
+    if(!websiteOnly){
+        const destinations=action==='decline'?['discord']:['game'];
+        if(['appoint','fire'].includes(action))destinations.push('discord');
+        for(const target of destinations){
+            await sql.query("INSERT INTO pd_delivery (event_id,destination,state,attempts,due_ms) VALUES (?,?,'pending',0,0)",[event.id,target]);
+        }
+    }
+    await require('./operations').personnelEvent(conn,event);
+    await recordAudit(conn,actorId,'PD '+(websiteOnly?'test ':'')+action+' '+event.id+' for '+event.discordId);
+    return event;
+}
+const commit=args=>locked(ctx=>change(ctx,args));
 async function retry(id, actorId) {
+    requireThat(!websiteOnly,'External deliveries are disabled in the test workspace.');
     return transaction(async conn => {
         const [result] = await conn.query(`UPDATE pd_delivery SET state='pending', attempts=0, issue=NULL, due_ms=0
             WHERE event_id=? AND state='blocked'`, [id]);
@@ -136,4 +201,42 @@ async function retry(id, actorId) {
     });
 }
 
-module.exports = { initialize, commit, directory, retry };
+async function editOfficer(actorId,body){
+    requireThat(websiteOnly || gameConfigured(),'The game bridge must be configured for live personnel changes.',503);
+    return locked(async ctx=>{
+        const {b,rows,officers,pending}=ctx;
+        requireThat(b.imported&&body.version===b.version,'The roster changed. Refresh before editing.');
+        const source=rows.find(r=>r.callsign===body.source);
+        requireThat(source && !pending.some(e=>[e.callsign,e.previous?.callsign].includes(body.source)),
+            'This position cannot be edited at this time.');
+        const existing=officers.find(o=>o.callsign===body.source);
+        const discordId=existing?.discordId || source.discordId;
+        if(websiteOnly&&!body.discordId&&!existing)body={...body,discordId:/^\d{17,20}$/.test(discordId)?discordId:testAccount()};
+        const candidate=body.discordId;
+        requireThat(actorId!==candidate&&actorId!==discordId,'Another PD manager must edit your record.');
+        requireThat(typeof body.reason==='string'&&body.reason.trim().length>=3&&body.reason.trim().length<=500,
+            'Enter the reason for this change.',400);
+        if(existing){
+            requireThat(candidate===existing.discordId,'Account links cannot be reassigned.');
+            const moving=body.callsign!==body.source;
+            return change(ctx,{actorId,subject:candidate,action:moving?'transfer':'correct',
+                body:{...body,expectedCallsign:existing.callsign,expectedStrikes:existing.strikes}});
+        }
+        requireThat(!/^\d{17,20}$/.test(discordId)||discordId===candidate,'The recorded Discord account must match.');
+        requireThat(body.callsign===source.callsign&&body.department===source.department&&body.rank===source.rank,
+            'Link this position before changing its assignment.');
+        requireThat(!source.rawBadge || source.badge, 'Resolve the damaged badge number before assigning this slot.');
+        if(source.badge){
+            requireThat(typeof body.icName==='string'&&body.icName.trim().length>0&&body.icName.trim().length<=100&&
+                !/^\d+$/.test(body.icName.trim())&&['M','F'].includes(body.sex),'Enter a valid character name and sex.',400);
+            requireThat(!rows.some(r=>r!==source&&r.icName.toLowerCase()===body.icName.trim().toLowerCase()),'That officer name is in use.');
+            Object.assign(source,{icName:body.icName.trim(),sex:body.sex,reserved:false});
+            return change(ctx,{actorId,action:'link',body});
+        }
+        // Repair legacy placeholder rows only after explicit confirmation.
+        requireThat(!source.reserved||body.confirmRepair===true,'Confirm the correction of this incomplete row.');
+        if(source.reserved)Object.assign(source,{reserved:false,icName:'',discordId:''});
+        return change(ctx,{actorId,action:'assign',body});
+    });
+}
+module.exports={initialize,editOfficer,commit,locked,change,directory,retry,createTestInterview};

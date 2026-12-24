@@ -4,13 +4,13 @@ import { PDContext, useCommand, useResource } from './api';
 import { canLink, canManage, filterSlots, localDate, slotKey } from './rosterModel';
 import { Connections } from './Roster';
 import Personnel from './Personnel';
-import { Empty, Problem, Refresh, SearchBox, Status, Success } from './shared';
+import { Drawer, Empty, Problem, Refresh, SearchBox, Status, Success } from './shared';
 
 const labels = {
   appoint: 'Appointed', decline: 'Interview declined', fire: 'Service terminated',
-  strike: 'Strikes updated', transfer: 'Assignment changed', link: 'Officer linked'
+  strike: 'Strikes updated', transfer: 'Assignment changed', link: 'Officer linked', correct: 'Details corrected', overturn: 'Strike removed'
 };
-const integrations = { game: 'FiveM', sheet: 'Sheets', discord: 'Discord' };
+const integrations = { website: 'Website', game: 'FiveM', sheet: 'Sheets', discord: 'Discord' };
 const issueHelp = {
   offline: 'Waiting for the officer to join FiveM on the linked character.',
   identity_mismatch: 'Verify the Discord account and citizen ID before retrying.',
@@ -39,11 +39,29 @@ function historyTarget() {
   return null;
 }
 
-function Interviews({ applications, ready, choose }) {
+function TestCandidate({ close, created }) {
+  const { submit, error, pending } = useCommand();
+  return <Drawer eyebrow="Website testing" title="New test candidate" onClose={close} pending={pending}>
+    <form className="pd-form" onSubmit={e => {
+      e.preventDefault();
+      submit('/test-interviews', Object.fromEntries(new FormData(e.currentTarget)), created);
+    }}>
+      <p className="pd-caption">Practice recording an outcome without approving an application or sending an invitation. Other PD managers can see this test.</p>
+      <label>IC name<input required name="icName" minLength={2} maxLength={100} autoComplete="off" /></label>
+      <label>Discord ID (optional)<input name="discordId" inputMode="numeric" pattern="[0-9]{17,20}" maxLength={20} placeholder="Create a test ID automatically" /></label>
+      <label>Interview time in IST (optional)<input type="datetime-local" name="interviewAt" /></label>
+      <Problem error={error} write />
+      <button className="pd-btn" disabled={pending}>{pending ? 'Creating…' : 'Create candidate'}</button>
+    </form>
+  </Drawer>;
+}
+
+function Interviews({ applications, ready, choose, create }) {
   const { setPage } = useContext(PDContext);
   return <>
     <div className="pd-toolbar">
       <h3>Interview results</h3>
+      {create && <button type="button" className="pd-btn" disabled={!ready} onClick={create}>New test candidate</button>}
       <button type="button" className="pd-link" onClick={() => setPage('job-dashboard')}>Review applications <ArrowUpRight size={15} /></button>
     </div>
     {!applications.length ? <Empty icon={ClipboardCheck} title="No interviews awaiting a result">
@@ -53,8 +71,8 @@ function Interviews({ applications, ready, choose }) {
       <ul className="pd-results">
         {applications.map(app => <li key={app.id}>
           <button type="button" disabled={!ready} onClick={() => choose({ application: String(app.id) })}>
-            <div><strong>{app.icName}</strong><small>#{app.id} · Discord {app.discordId}</small></div>
-            <time dateTime={app.submittedAt}>{localDate(app.submittedAt)}</time>
+            <div><strong>{app.icName}</strong><small>{app.test ? 'Test interview' : '#' + app.id} · Discord {app.discordId}</small></div>
+            {app.interviewAt ? <time>{app.interviewAt.replace('T', ' ')} IST</time> : <time dateTime={app.submittedAt}>{localDate(app.submittedAt)}</time>}
             <span className="pd-link">Record result <ChevronRight size={15} /></span>
           </button>
         </li>)}
@@ -111,7 +129,7 @@ function Activity({ history, success }) {
         {event.reason && <p>{event.reason}</p>}
         <div className="pd-delivery">
           {Object.entries(integrations).filter(([key]) => event.delivery?.[key]).map(([key, name]) =>
-            <span key={key} data-status={event.delivery[key]}>{name} · {event.delivery[key]}</span>
+            <span key={key} data-status={event.delivery[key]}>{name} · {key === 'website' ? 'Saved' : event.delivery[key]}</span>
           )}
         </div>
         {Object.keys(integrations).map(key => event.issues?.[key] &&
@@ -132,6 +150,7 @@ function Activity({ history, success }) {
 export default function Management() {
   const { actorId } = useContext(PDContext);
   const { data, loading, error, refresh } = useResource('/state');
+  const [creating, setCreating] = useState(false);
   const [selected, choose] = useState(historyTarget);
   const [tab, setTab] = useState(selected?.position ? 'Officers' : 'Interviews');
   const [message, setMessage] = useState('');
@@ -174,11 +193,16 @@ export default function Management() {
           </button>
         )}
       </div>
-      {tab === 'Interviews' && <Interviews applications={data.applications} ready={ready} choose={select} />}
+      {tab === 'Interviews' && <Interviews applications={data.applications} create={data.websiteOnly ? () => setCreating(true) : null} ready={ready} choose={select} />}
       {tab === 'Officers' && <Officers slots={data.slots} ready={ready} choose={select} />}
       {tab === 'Activity' && <Activity history={data.history} success={success} />}
+      {creating && <TestCandidate close={() => setCreating(false)} created={result => {
+        setCreating(false);
+        select({ application: String(result.id) });
+        refresh();
+      }} />}
       {selected && !found && <p role="alert" className="pd-warning">The selected record is no longer available for action.</p>}
-      {ready && found && <Personnel application={application} slot={slot} slots={data.slots} sop={data.sop}
+      {ready && found && <Personnel websiteOnly={data.websiteOnly} application={application} slot={slot} slots={data.slots} sop={data.sop}
         success={success} close={close} reload={reload} />}
     </>}
   </>;

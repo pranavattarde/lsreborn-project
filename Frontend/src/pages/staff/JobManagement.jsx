@@ -341,8 +341,12 @@ const JobManagement = ({ user }) => {
                                         </button>
 
                                         {activeTab === 'pd' && user.isPDManagement && app.status === 'approved' && (
-                                            <a className="ml-auto text-sm font-bold text-cyan-300 hover:underline"
-                                                href={'/pd#management?application=' + app.id}>Interview result →</a>
+                                            app.pdResult ? <span className="ml-auto text-sm font-bold text-cyan-300">
+                                                {app.pdResult.websiteOnly && 'Website test · '}
+                                                {app.pdResult.outcome === 'appoint' ? 'Appointed' : 'Interview declined'}
+                                            </span> : app.discord_id === user.id ? <span>Another manager must record your result.</span> :
+                                                <a className="ml-auto text-sm font-bold text-cyan-300 hover:underline"
+                                                    href={'/pd#management?application=' + app.id}>Record interview result →</a>
                                         )}
                                         {app.status === 'pending' && (
                                             <div className="flex gap-2 ml-auto">

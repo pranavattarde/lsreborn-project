@@ -39,6 +39,7 @@ const fs=require('node:fs')
   if(f.startsWith('/api/pd')){
    assert.equal(req.headers().authorization,'Bearer test-only')
    if(deny)return json({message:'Access lost'},403)
+   if(f==='/api/pd/workspace')return json({workspace:'live'})
    if(req.method()!=='GET'){writes.push({f,method:req.method(),body:req.postDataJSON()});return json(f.includes('/mdt')?record:{message:'Saved successfully'})}
    if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
    if(f==='/api/pd/mdt')return json({configured:!disconnected,writable:!disconnected,modules:catalog(['General'])})
@@ -153,7 +154,7 @@ const fs=require('node:fs')
  await btn('Interviews 1');await click('.pd-results button');await select(0,'decline')
  await p.locator('.pd-form textarea').fill('Decline for testing only');await btn('Review action');await btn('Decline')
  await p.waitForSelector('.pd-confirmation')
- assert.deepEqual(writes.at(-1).body,{outcome:'decline',reason:'Decline for testing only'})
+ assert.deepEqual(writes.at(-1).body,{workspace:'live',outcome:'decline',reason:'Decline for testing only'})
  mdtDenied=true
  await tab('mdt')
  await p.waitForSelector('.pd-empty')

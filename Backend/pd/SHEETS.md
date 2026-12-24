@@ -1,39 +1,38 @@
-# Police roster connection
+# Optional Google Sheets backup for PD
 
-Set `PD_SHEETS_WORKBOOK_ID` to the ID between `/d/` and `/edit` in the roster URL. Use `PD_SOP_DOCUMENT_ID` for the optional SOP link shown only to authorized managers. Keep both in the backend environment. No credentials belong in the browser, repository, event payloads or logs.
+The website database is the source of truth. Managers can record interview results, assign ranks and badges, and update the ten workbook tabs without a Google connection. The connector copies the latest imported live workbook to Google every five minutes when its version has changed. It never reads backup data into the website on startup.
 
-## Setup
+## Configure a private destination
 
-1. Enable Google Sheets API in the intended Google Cloud project. Create a dedicated service account and share only the roster with its service account email as Editor. It needs permission to edit the assignment cells, append history, and create a hidden receipt tab.
-2. Restrict link sharing. The roster contains Discord identifiers and dismissal reasons. The website's PD role check cannot restrict a separate public Sheet.
-3. Set exactly one backend secret. Prefer `PD_SHEETS_CREDENTIALS_FILE` pointing to a private service account JSON file outside the repository. Alternatively set `PD_SHEETS_CREDENTIALS_JSON` to the entire JSON secret. Restart the backend after changing or rotating credentials.
-4. Keep one dispatch worker active for this workbook. Protect the managed ranges from other writers and avoid concurrent manual edits. Reserve direct owner edits for maintenance while dispatch is paused. A [Sheets batch](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/batchUpdate) commits its requests atomically, but another editor can still change a cell between the preceding read and that commit.
-5. Verify a read first. Run the following from `Backend` with the secret already available to the process. It prints counts only. Configuration detection checks secret structure. A successful read verifies read access. The first authorized personnel change verifies write access.
+1. Keep `PD_WORKSPACE=website` and `PD_BACKUP_ENABLED=false` during website testing. The test copy cannot reach the live backup worker.
+2. Create a new private Google spreadsheet for backups. The data includes Discord identifiers and dismissal records. Limit access to the intended managers and a dedicated Google service account with Editor access. The original workbook can remain read-only. Never use a publicly shared file for backups.
+3. Enable Google Sheets API in the service account's project. In the backend, set `PD_SHEETS_WORKBOOK_ID` to the ID between `/d/` and `/edit` in the **destination** URL. Use exactly one of `PD_SHEETS_CREDENTIALS_FILE` (private service account JSON path outside the repository) or `PD_SHEETS_CREDENTIALS_JSON` (the entire JSON in the server secret store). Never expose credentials in the browser, Git or application logs. The optional SOP link uses the separate `PD_SOP_DOCUMENT_ID`.
+4. Once the live workbook has been imported and reviewed, enable `PD_WORKSPACE=live` and `PD_BACKUP_ENABLED=true` on a single backend worker and restart. Turning on live mode also affects other integrations. Check their settings before making this change. Keep other workers' backup setting disabled. The worker checks the workbook on startup and every five minutes. Google applies a [batch atomically](https://developers.google.com/workspace/sheets/api/limits), though the preceding read cannot prevent another editor changing a cell during delivery.
+5. Confirm the dashboard's verified backup version and timestamp. Check that the new tabs appear and that the original worksheets remain untouched. The website records a failed attempt and retries the latest unsaved version on the next pass. A temporary Google outage never blocks website changes.
 
-```sh
-node -e "require('./pd/sheets').readRoster().then(rows => console.log(rows.length, 'positions,', rows.historyBadges.length, 'historical badges')).catch(e => { console.error(e.code); process.exitCode = 1 })"
-```
+## Layout and safeguards
 
-## Mappings
+Only the ten tabs below are managed, each with the prefix `LSR PD Backup - `. A new destination receives dedicated tabs automatically. Do not manually create, rename or repurpose them.
 
-The connector uses [filtered grid reads](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/getByDataFilter), verifies tab IDs, titles and column labels, and derives positions from rows under the rank headers. Rows use the numbers printed in Sheets. Repeated headers and section labels do not count as positions.
+| Backup tab suffix | Google sheet ID |
+| --- | --- |
+| SASP | 1649000101 |
+| LSPD | 1649000102 |
+| BCSO | 1649000103 |
+| Training Sheet | 1649000104 |
+| FTD | 1649000105 |
+| Chain of Command | 1649000106 |
+| VEHICLE AUTHORIZATION | 1649000107 |
+| `FIRE  RESIGN  REINSTATE` | 1649000108 |
+| HEATMPUASD | 1649000109 |
+| Uniform | 1649000110 |
 
-| Tab | Rank | Callsign | IC name | Sex | Badge | Discord ID | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| SASP | B | D | C | H | I | G | E |
-| LSPD | B | D | F | E | H | I | J |
-| BCSO | B | D | F | E | H | I | J |
+Row 1 contains an ownership marker, source tab name, website workbook version and content fingerprint in columns A through D. Every source value appears in the original column **one row lower**. For example, SASP D9 becomes D10 in its backup. Values are literal strings, including long Discord IDs, leading zeros, flags and formula-like input. Formatting, formulas, comments, images and validation rules are outside this backup. The snapshot covers the ten workbook tabs only. Back up the website database independently to retain badge ownership, audit logs, MDT, jobs, shifts, requests and other records.
 
-- The SASP Deputy Commissioner at row 9 can use 101 if D9 is empty and no other department D cell already uses it. The first event using that slot records 101 in D9 in the same batch. Reading alone never changes the Sheet.
-- Assignment updates only the officer fields. Rank and callsign stay in place upon transfer or dismissal. The source position becomes vacant. Existing formatting, validations, merged cells and unit columns are left in place. Formula-backed, incomplete, ambiguous, suspended or annotated positions require manual review.
-- A link replaces a confirmed legacy text handle or empty Discord cell with the verified Discord ID, or retains the same numeric ID. The game citizen ID stays out of the workbook.
-- Strikes are stored as a count in the officer name cell's note. A transfer moves that count. Private disciplinary notes stay out of the workbook.
-- A dismissal appends IC name, badge, Discord ID, reason, `FIRED`, UTC date and accepting manager Discord ID to B–H of `FIRE / RESIGN / REINSTATE`. The connector leaves prefilled rows and reinstatement fields intact. Historical badges in C are also reserved during badge allocation. For a rehire the same officer may retain their own badge.
+[Filtered reads](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/getByDataFilter) verify existing backup tabs before writing. A sheet ID or title collision, damaged ownership marker, newer version, or conflicting data at the same version stops the whole update. [Range writes](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/request#UpdateCellsRequest) clear stale values within backup tabs when an officer is removed. The worker reads back and verifies the resulting cells. If Google accepted the write but the response was lost, the next run recognizes the verified version and avoids rewriting it.
 
-## Delivery and recovery
+When a conflict occurs, pause backups and inspect the dedicated destination. Preserve any unexpectedly edited tabs separately. Resolve the conflict only after comparing the destination with the current website data. Never rename original tabs to impersonate backup tabs. For recovery, work from an exported copy, exclude the metadata row and review identifiers and counts before any manual restore.
 
-Each write reads the current rows and checks the expected source identity, status, rank, callsign, destination vacancy and badge ownership. The first write creates a hidden `LSR PD Sync` tab with event IDs and fingerprints only. Keep that tab intact. Its receipt is committed in the same batch as roster and history changes, followed by a verification read. A retry using the same event ID and payload checks the receipt before writing. It cannot replay an old appointment over a newer transfer or dismissal.
+## Offline checks
 
-If `PD_SHEET_CONFLICT` appears, compare the affected row and history against the pending change. Pause dispatch while resolving any conflicting edits. Retry the original event after reconciling the sheet. For `PD_SHEET_UNAVAILABLE`, verify API access, permissions, and rate limits before retrying. A missing network acknowledgment does not prove the write failed. Do not delete receipts or create a replacement event to retry a delivery.
-
-Run the offline adapter tests from `Backend` with `node --test test/pd-sheets.test.js`. They inject a simulated Sheets transport and use synthetic identities.
+Run `node --test test/pd-backup.test.js test/pd-sheets.test.js` from Backend. The tests simulate the Sheets transport. The older per-event adapter is available to injected regression tests only. The live module does not export its original-tab writer.

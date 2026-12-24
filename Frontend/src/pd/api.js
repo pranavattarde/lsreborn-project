@@ -5,7 +5,7 @@ const api = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '') + '/
 export const PDContext = createContext(null);
 
 export function useRequest() {
-  const { revoke, setMdtIssue } = useContext(PDContext);
+  const { revoke, setMdtIssue, workspace } = useContext(PDContext);
   return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
     const token = getAuthToken();
     const timeout = AbortSignal.timeout(75000);
@@ -20,7 +20,7 @@ export function useRequest() {
         Authorization: 'Bearer ' + token,
         ...(body ? { 'Content-Type': 'application/json' } : {})
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? JSON.stringify(workspace ? { ...body, workspace } : body) : undefined,
     });
     const data = await response.json().catch(() => null);
     const mdtDenied = path.startsWith('/mdt') && ['actor_unavailable', 'read_only'].includes(data?.code);
@@ -38,7 +38,7 @@ export function useRequest() {
     }
     if (!data) throw new Error('The department service returned an unexpected response.');
     return data;
-  }, [revoke, setMdtIssue]);
+  }, [revoke, setMdtIssue, workspace]);
 }
 
 export function errorText(error, isWrite = false) {

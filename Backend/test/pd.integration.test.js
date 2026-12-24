@@ -17,11 +17,11 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     Object.assign(env,{NODE_ENV:'test', DB_ENGINE:env.LSR_PD_TEST_ENGINE, DB_HOST:'127.0.0.1',
         DB_NAME:'lsr_pd_test',DB_PORT:env.LSR_PD_TEST_PORT,DB_USER:env.LSR_PD_TEST_USER,
         DB_PASSWORD:env.LSR_PD_TEST_PASSWORD,DB_LOCAL_PLAINTEXT:'true', DB_SOCKET_PATH:'',
-        PD_BRIDGE_SECRET:secret, PD_MDT_DB_HOST:'', PD_MDT_DB_SOCKET:'', PD_SHEETS_CREDENTIALS_FILE:'',PD_SHEETS_CREDENTIALS_JSON:''});
+        PD_WORKSPACE:'live', LSR_GOV_ENABLED:'false', PD_BACKUP_ENABLED:'false',
+        PD_BRIDGE_SECRET:secret, PD_MDT_DB_HOST:'', PD_MDT_DB_SOCKET:''});
     const db=require('../db');
     const storage=require('../pd/storage'), {sessions}=require('../auth/sessions');
-    const sheets=require('../pd/sheets'), discord=require('../pd/discord'),delivery=require('../pd/delivery');
-    const rows=structuredClone(require('../pd/structure.json'));
+    const book=require('../pd/book'), discord=require('../pd/discord'),delivery=require('../pd/delivery');
     const manager='100000000000000001', a='200000000000000001', b='200000000000000002';
     const calls=[];
     const client=global.fetch.bind(global);
@@ -42,8 +42,6 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
         calls.push(refreshRoles);
         return key ? {id:key[0]==='a'?manager:'100000000000000002',inGuild:true,isAdmin:true,isPDManagement:key[0]!=='c'}:null;
     });
-    t.mock.method(sheets,'configured',()=>true);
-    t.mock.method(sheets,'readRoster',async()=>structuredClone(rows));
     t.mock.method(discord,'configured',()=>true);
     // Deliver jobs explicitly to exercise the claim, retry and acknowledgement boundaries.
     t.mock.method(delivery,'worker',()=>({wake(){},stop(){}}));
@@ -60,6 +58,11 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     assert.equal(await scheduler.send(6),'sent');
     assert.equal(posts.length,1);
     await storage.initialize();
+    const blank=await book.read();
+    assert.equal(blank.imported,false);
+    assert.equal(blank.websiteOnly,false);
+    assert.equal((await book.importOnce(blank.tabs)).positions,95);
+    await assert.rejects(book.importOnce(blank.tabs));
     await pd.initialize();
     await db.query("INSERT INTO pd_applications (id,character_name,discord_id,status) VALUES (1,'Officer A',?,'approved'),(2,'Officer B',?,'approved'),(3,'Officer C',?,'pending'),(4,'Officer D',?,'approved')",[a,b,a,manager]);
     await db.query("UPDATE pd_applications SET interview_delivery='pending' WHERE id=1");
@@ -72,7 +75,7 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
         const r=await client('http://127.0.0.1:'+server.address().port+'/api/pd'+url,{
             method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(origin?{origin}:{}),
                 ...(key?{Authorization:'Bearer '+(key.length===1?key.repeat(43):key)}:{})},
-            body:body?JSON.stringify(body):undefined,
+            body:body?JSON.stringify(url.startsWith('/bridge/') ? body : {workspace:'live',...body}):undefined,
         });
         return { status:r.status, data:await r.json().catch(()=>null) };
     }
@@ -80,8 +83,12 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     assert.equal((await api('/mdt',null,'c')).status,403);
     assert.equal((await api('/state',null,'c')).status,403);
     assert.equal((await api('/bridge/pull',{})).status,401);
+    assert.equal((await api('/workspace')).data.workspace,'live');
+    assert.equal((await api('/records')).data.imported,true);
     assert.equal((await api('/state')).data.applications.length,2);
     const payload={outcome:'appoint',department:'LSPD',rank:'Officer',callsign:'270',citizenId:'CHAR1',sex:'M'};
+    assert.equal((await api('/interviews/1',{...payload,workspace:'website'})).status,409);
+    assert.equal((await api('/interviews/1',{...payload,workspace:undefined})).status,409);
     assert.equal((await api('/interviews/3',payload)).status,409);
     assert.equal((await api('/interviews/4',payload)).status,403);
     assert.equal((await api('/interviews/1',payload,'a','https://other.invalid')).status,403);
@@ -91,31 +98,36 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     const officer=winner===1?a:b;
     const same={...payload,citizenId:'CHAR'+winner};
     assert.equal((await api('/interviews/'+winner,same)).status,409);
-    assert.deepEqual((await api('/bridge/pull',{},secret)).data.items,[]);
-    assert.equal((await delivery.claim('discord',1)).length,0);
     const first=(await api('/state')).data;
     assert.equal(first.history.length,1);
     assert.equal(first.history[0].badge,1015);
     assert.equal(first.slots.find(s=>s.callsign==='270').state,'pending');
     async function deliver(action) {
-        const [job]=await delivery.claim('sheet',1);
-        const e=job.event;
-        assert.equal(e.action,action);
-        assert.equal(e.badge,1015);
-        if(e.previous)Object.assign(rows.find(r=>r.callsign===e.previous.callsign),{icName:'',discordId:'',badge:null,strikes:0});
-        if(action!=='fire')Object.assign(rows.find(r=>r.callsign===e.callsign),{icName:e.icName,discordId:e.discordId,badge:e.badge,strikes:e.strikes,sex:e.sex});
-        await delivery.finish(e.id,'sheet',job.attempt);
+        // The live site commits the book in the assignment transaction. No
+        // external backup has to finish before the receiver can claim the job.
         const [game]=(await api('/bridge/pull',{},secret)).data.items;
-        assert.equal(game.id,e.id);
+        assert.equal(game.badge,1015);
         assert.equal(game.action,action);
         assert.ok(!('reason' in game));
+        const snapshot=await book.read();
+        const active=book.layout(snapshot.tabs).filter(r=>r.discordId===officer);
+        assert.equal(active.length,action==='fire'?0:1);
+        if(action==='fire')assert.equal(snapshot.tabs[7].rows.at(-1).values.F,'FIRED');
+        else {
+            assert.equal(active[0].callsign,game.callsign);
+            assert.equal(active[0].badge,game.badge);
+        }
         assert.deepEqual((await api('/bridge/pull',{},secret)).data.items,[]);
-        const ack={id:e.id,ok:true,code:'applied'};
+        const ack={id:game.id,ok:true,code:'applied'};
+        assert.equal((await api('/bridge/ack',ack)).status,401);
         assert.equal((await api('/bridge/ack',ack,secret)).status,200);
         assert.equal((await api('/bridge/ack',ack,secret)).status,200);
         const messages=await delivery.claim('discord',1);
         assert.equal(messages.length,['appoint','fire'].includes(action)?1:0);
-        if(messages.length)await delivery.finish(e.id,'discord',messages[0].attempt);
+        if(messages.length) {
+            assert.equal(messages[0].event.id,game.id);
+            await delivery.finish(game.id,'discord',messages[0].attempt);
+        }
     }
     await deliver('appoint');
     const path='/officers/'+officer;
@@ -133,6 +145,7 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     await deliver('appoint');
     const current=(await api('/state')).data;
     assert.equal(current.nextBadge,1016);
+    assert.equal((await book.read()).tabs[7].rows.at(-1).values.I,'YES');
     assert.equal(current.sync.pending,0);
     assert.equal(current.slots.find(s=>s.callsign==='270').officer.strikes,2);
     assert.equal((await api('/interviews/'+(3-winner),{outcome:'decline',reason:'Interview completed'})).status,202);

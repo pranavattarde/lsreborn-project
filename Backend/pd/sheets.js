@@ -56,7 +56,7 @@ async function google(method, body) {
         if (!options) throw error(503, 'PD_SHEET_CONFIG', 'The roster service account is not configured.');
         signer = new JWT(options);
     }
-    const suffix = method === 'metadata' ? '?fields=sheets(properties(sheetId,title))' :
+    const suffix = method === 'metadata' ? '?fields=sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))' :
         method === 'grid' ? ':getByDataFilter?fields=' + encodeURIComponent(fields) : ':batchUpdate';
     try {
         const { token } = await signer.getAccessToken();
@@ -282,6 +282,115 @@ function verify(book, event) {
     'The termination history could not be verified.');
 }
 
+// One-way backups have their own namespace. Never adopt an original tab,
+// even if a user renames it to look like a backup or copies its first row.
+const backupNames = ['SASP','LSPD','BCSO','Training Sheet','FTD','Chain of Command','VEHICLE AUTHORIZATION',
+    'FIRE  RESIGN  REINSTATE','HEATMPUASD','Uniform'];
+const backupMarker = 'LSReborn PD • website backup v1';
+const conflict = 'The PD backup tab does not match its registered ID, title or ownership marker.';
+const validSize = (height,width) => Number.isInteger(height) && height > 0 && height <= 12000 &&
+    Number.isInteger(width) && width >= 4 && width <= 128 && height * width <= 500000;
+
+function backupPlan(book) {
+    check(book?.websiteOnly === false && book.imported && Number.isSafeInteger(book.version) && book.version > 0,
+        'Only an imported live workbook can be backed up.');
+    check(Array.isArray(book.tabs) && book.tabs.length === backupNames.length, 'Expected all ten PD tabs.');
+    return backupNames.map((name,i) => {
+        const tab = book.tabs[i], index = new Map();
+        check(tab?.name === name && Array.isArray(tab.rows), 'Check the order and names of the PD tabs.');
+        let width=4, height=1;
+        for (const { n, values } of tab.rows) {
+            check(Number.isInteger(n) && n >= 1 && n < 12000 && !index.has(n) &&
+                values && typeof values==='object' && !Array.isArray(values), 'Invalid PD backup row.');
+            const cells=[];
+            for (const [key,item] of Object.entries(values)) {
+                check(/^[A-Z]{1,2}$/.test(key) && typeof item==='string' && item.length<=50000,
+                    'Expected literal string values and spreadsheet column names.');
+                const col = [...key].reduce((acc,c) => acc*26+c.charCodeAt(0)-64,0);
+                check(col<=128, 'Invalid PD backup column.');
+                width=Math.max(width,col);
+                while (cells.length<col) cells.push({});
+                cells[col-1]=value(item);
+            }
+            index.set(n,cells);
+            height=Math.max(height,n+1);
+        }
+        check(validSize(height,width),'The PD backup is too large for a single safe snapshot.');
+        const rows=Array.from({length:height},(_,n)=>({values:index.get(n)||[]}));
+        const digest=createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+        rows[0]={values:[backupMarker,name,String(book.version),digest].map(value)};
+        return {sheetId:1649000101+i,title:'LSR PD Backup - '+name,name,width,height,rows,digest};
+    });
+}
+
+async function backupSnapshot(request, book) {
+    const plans=backupPlan(book);
+    const {sheets}=await request('metadata');
+    check(Array.isArray(sheets),conflict);
+    const present=[];
+    for (const p of plans) {
+        const matches=sheets.filter(({properties:s})=>s?.sheetId===p.sheetId ||
+            s?.title?.trim().toLowerCase()===p.title.toLowerCase());
+        if(!matches.length)continue;
+        const s=matches[0].properties;
+        check(matches.length===1 && s.sheetId===p.sheetId && s.title===p.title && s.sheetType==='GRID',conflict);
+        const {rowCount,columnCount}=s.gridProperties || {};
+        check(validSize(rowCount,columnCount),conflict);
+        p.old=s.gridProperties;
+        p.height=Math.max(rowCount,p.height);
+        p.width=Math.max(columnCount,p.width);
+        check(validSize(p.height,p.width),conflict);
+        present.push(p);
+    }
+    async function verify(targets, after) {
+        if(!targets.length)return;
+        const result=await request('grid',{dataFilters:targets.map(p=>({gridRange:{sheetId:p.sheetId,
+            startRowIndex:0,startColumnIndex:0,endRowIndex:after?p.height:p.old.rowCount,
+            endColumnIndex:after?p.width:p.old.columnCount}}))});
+        check(result.sheets?.length===targets.length,conflict);
+        for (const p of targets) {
+            const found=result.sheets.find(s=>s.properties?.sheetId===p.sheetId);
+            check(found?.properties?.title===p.title,conflict);
+            const rows=unpack(found,p.title);
+            const header=rows[0]?.map(cell=>cell?.userEnteredValue?.stringValue);
+            check(header?.[0]===backupMarker && header[1]===p.name && /^[1-9]\d*$/.test(header[2]) &&
+                Number(header[2])<=book.version && /^[a-f0-9]{64}$/.test(header[3]),conflict);
+            if (!after && Number(header[2])<book.version)continue;
+            check(header[2]===String(book.version) && header[3]===p.digest,conflict);
+            // A lost HTTP response can leave a successful snapshot in place.
+            // Verify all assigned cells and blanks before accepting a retry.
+            for(let n=0;n<Math.max(p.rows.length,rows.length);n++) {
+                const actual=rows[n]||[], expected=p.rows[n]?.values||[];
+                for(let k=0;k<Math.max(actual.length,expected.length);k++){
+                    const cell=actual[k]?.userEnteredValue;
+                    check(!cell || typeof cell.stringValue==='string',conflict);
+                    check((cell?.stringValue||'')===(expected[k]?.userEnteredValue?.stringValue||''),conflict);
+                }
+            }
+            p.verified=true;
+        }
+    }
+    await verify(present,false);
+    const requests=[];
+    for (const p of plans.filter(p=>!p.verified)) {
+        const {sheetId,title,rows}=p;
+        const gridProperties={rowCount:p.height,columnCount:p.width};
+        if(!p.old)requests.push({addSheet:{properties:{sheetId,title,gridProperties}}});
+        else if(p.height!==p.old.rowCount || p.width!==p.old.columnCount){
+            requests.push({updateSheetProperties:{properties:{sheetId,gridProperties},
+                fields:'gridProperties.rowCount,gridProperties.columnCount'}});
+        }
+        // Explicit range clears old trailing cells if an assignment was removed.
+        requests.push({updateCells:{range:{sheetId,startRowIndex:0,startColumnIndex:0,
+            endRowIndex:p.height,endColumnIndex:p.width},rows,fields:'userEnteredValue'}});
+    }
+    if(requests.length) {
+        await request('batchUpdate',{requests});
+        await verify(plans,true);
+    }
+    return {version:book.version,tabs:plans.length,alreadyApplied:!requests.length};
+}
+
 function createSheets(request) {
     async function send(event) {
         check(typeof event?.id === 'string' && /^[A-Za-z0-9:_-]{1,128}$/.test(event.id), 'Invalid roster event ID.');
@@ -314,6 +423,11 @@ function createSheets(request) {
     // Serialize local dispatch. Database workers must also avoid overlapping writes from other replicas.
     let pending = Promise.resolve();
     return {
+        backup(book) {
+            const result=pending.then(()=>backupSnapshot(request,book));
+            pending=result.catch(()=>{});
+            return result;
+        },
         readRoster: async () => (await snapshot(request)).slots,
         writeEvent(event) {
             const result = pending.then(() => send(event));
@@ -323,4 +437,13 @@ function createSheets(request) {
     };
 }
 
-module.exports = { configured, ...createSheets(google), createSheets };
+const real=createSheets(google);
+// The historical change-by-change writer is retained for offline adapter
+// regression tests only. No live path can write to the original roster.
+async function backup(book) {
+    if (process.env.PD_WORKSPACE!=='live' || process.env.PD_BACKUP_ENABLED!=='true' || !configured()) {
+        throw error(503,'PD_SHEET_CONFIG','The live backup is not configured.');
+    }
+    return real.backup(book);
+}
+module.exports = { configured, backup, readRoster:real.readRoster, createSheets };

@@ -1,0 +1,35 @@
+/* Website-only journal and archive, scoped to the police terminal. */
+.pd-mdt-note{
+  display:flex;align-items:center;gap:12px;margin:-6px 0 24px;padding:14px 17px;
+  color:#cae3ef;font-size:14px;background:linear-gradient(110deg,#0b3c5270,#10273c34);
+  border-left:2px solid var(--cyan);border-radius:0 7px 7px 0;
+}
+.pd-mdt-note svg,.pd-mdt-history b{color:var(--cyan)}
+.pd-mdt-history{margin:13px 0;padding:0 0 0 15px;border-left:1px solid #47869c70}
+.pd-mdt-history details{position:relative;padding-block:5px}
+.pd-mdt-history details::before{
+  content:'';position:absolute;left:-19px;top:21px;width:7px;height:7px;
+  background:#94b8c7;border:1px solid #0a1d2c;border-radius:50%;
+}
+.pd-mdt-history details[open]::before{background:var(--cyan);box-shadow:0 0 10px #36e3ff9c}
+.pd-mdt-history summary{
+  cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:8px 0;list-style:none;color:#f3f6fb;font-size:14px;
+}
+.pd-mdt-history summary::-webkit-details-marker{display:none}
+.pd-mdt-history summary:hover{color:var(--cyan)}
+.pd-mdt-history summary:focus-visible{outline:2px solid var(--cyan);outline-offset:4px}
+.pd-mdt-history details[open] summary svg{transform:rotate(180deg)}
+.pd-mdt-history time{display:block;font-size:12px;margin-top:3px;color:var(--soft)}
+.pd-mdt-history .pd-caption{margin:0;font-size:12px}
+.pd-mdt-history .pd-details{margin:10px 0 14px;padding-inline:14px;background:#15344559;border-radius:5px}
+.pd-mdt-history .pd-details dd{font-size:14px}
+.pd-mdt-archive{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}
+.pd-mdt-archive>.pd-link{color:var(--soft)}
+.pd-mdt-archive>.pd-link:hover{color:#fff}
+.pd-mdt-archive p{color:#d1e2ed}
+@media(max-width:540px){
+  .pd-mdt-note{align-items:flex-start;padding-inline:12px;font-size:13px}
+  .pd-mdt-note svg{margin-top:2px}
+  .pd-records .pd-toolbar .pd-actions{gap:12px}
+}

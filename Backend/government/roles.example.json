@@ -1,0 +1,44 @@
+{
+  "management": [
+    ""
+  ],
+  "officer": "",
+  "departments": {
+    "SASP": "",
+    "LSPD": "",
+    "BCSO": ""
+  },
+  "ranks": {
+    "SASP": {
+      "SASP Commissioner": "",
+      "Deputy Commissioner": "",
+      "Trooper": ""
+    },
+    "LSPD": {
+      "Chief of LSPD": "",
+      "Assistant Chief of LSPD": "",
+      "Deputy Chief of LSPD": "",
+      "Commander": "",
+      "Captain": "",
+      "Lieutenant": "",
+      "Head Sergeant": "",
+      "Sergeant": "",
+      "Corporal": "",
+      "Senior Officer": "",
+      "Officer": ""
+    },
+    "BCSO": {
+      "Sheriff": "",
+      "Under Sheriff": "",
+      "Deputy Under Sheriff": "",
+      "Sheriff Commander": "",
+      "Colonel": "",
+      "Major": "",
+      "Head Sergeant": "",
+      "Sergeant": "",
+      "Corporal": "",
+      "Senior Deputy": "",
+      "Deputy": ""
+    }
+  }
+}

@@ -5,6 +5,8 @@ const { adminOnly, transaction } = require('../operations');
 const { initializeAudit, recordAudit } = require('../audit');
 const { formSettings } = require('../formSettings');
 const pdInterview = require('../pdInterview');
+const {websiteOnly,table}=require('../pd/workspace');
+const government=require('../government');
 
 router.initialize = () => initializeAudit(db);
 
@@ -43,7 +45,7 @@ router.post('/settings/server-mode', adminOnly, async (req, res) => {
     res.json({ success: true, serverMode, message: 'Server mode updated to ' + serverMode + '.' });
 });
 
-async function applyChange(userId, sql, values, action, whitelist = false) {
+async function applyChange(userId, sql, values, action, whitelist = false, afterChange) {
     return transaction(async conn => {
         if (whitelist) {
             const [[current]] = await conn.query('SELECT server_mode FROM server_settings WHERE id = 1 FOR SHARE');
@@ -55,6 +57,7 @@ async function applyChange(userId, sql, values, action, whitelist = false) {
         }
         const [result] = await conn.query(sql, values);
         if (result.affectedRows === 0) return false;
+        if(afterChange)await afterChange(conn);
         await recordAudit(conn, userId, action);
         return true;
     });
@@ -92,6 +95,20 @@ for (const department of departments) {
 
     router.get('/' + department, permitted, async (req, res) => {
         const [rows] = await db.query(`SELECT * FROM ${department}_applications ORDER BY id DESC`);
+        // A test outcome does not consume a real interview or change an application.
+        if (department==='pd' && req.user.isPDManagement && rows.some(row=>row.status==='approved')) {
+            try {
+                const [saved]=await db.query('SELECT application_id,payload FROM '+table('decisions')+' WHERE application_id>0');
+                const decisions=new Map(saved.map(row=>[row.application_id,JSON.parse(row.payload).action]));
+                for (const row of rows) {
+                    const outcome=decisions.get(row.id);
+                    if (outcome) row.pdResult={outcome,websiteOnly};
+                }
+            } catch {
+                // The application dashboard remains available during portal setup.
+                console.warn('[PD] Interview outcomes temporarily unavailable.');
+            }
+        }
         res.json(rows);
     });
 
@@ -107,7 +124,12 @@ for (const department of departments) {
             if (!pdInterview.validSchedule(interviewAt)) return res.status(400).json({ message: 'Choose a future interview date and time (IST).' });
             const changed = await applyChange(req.user.id,
                 "UPDATE pd_applications SET status='approved', review_reason=?, interview_at=?, interview_delivery='pending', interview_retry_at=0 WHERE id=? AND status='pending' AND discord_id<>?",
-                [reason.trim() || null, interviewAt, id, req.user.id], 'PD application #' + id + ' approved and interview scheduled');
+                [reason.trim() || null, interviewAt, id, req.user.id], 'PD application #' + id + ' approved and interview scheduled',false,
+                !websiteOnly && government.status().enabled ? async conn=>{
+                    const [[app]]=await conn.query('SELECT character_name,discord_id FROM pd_applications WHERE id=?',[id]);
+                    await government.enqueue(conn,{id:'interview-'+id,applicationId:Number(id),action:'interview_reminder',
+                        interviewAt,icName:app.character_name,discordId:app.discord_id});
+                } : null);
             if (!changed) return res.status(409).json({ message: 'Only pending applications from other people can be reviewed. Refresh to check the current decision.' });
             const delivery = await pdInterview.send(id);
             return res.json({ success: true, discordUpdated: delivery === 'sent', interviewDelivery: delivery });

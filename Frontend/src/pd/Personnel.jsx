@@ -9,7 +9,7 @@ const actions = {
   strike: 'Issue strikes', fire: 'Terminate service'
 };
 
-function Assignment({ slots, update, values }) {
+export function Assignment({ slots, update, values }) {
   const { department, rank, callsign } = values;
   const { departments, ranks, options, count } = available(slots, department, rank);
   return <>
@@ -41,7 +41,7 @@ function Assignment({ slots, update, values }) {
   </>;
 }
 
-function Confirmation({ action, person, slot, values }) {
+function Confirmation({ websiteOnly, action, person, slot, values }) {
   const assigning = action === 'appoint' || action === 'transfer';
   return <div className="pd-summary">
     <h3>Confirm {actions[action].toLowerCase()}</h3>
@@ -50,18 +50,18 @@ function Confirmation({ action, person, slot, values }) {
       <div><dt>Discord ID</dt><dd>{action === 'link' ? values.discordId : person.discordId}</dd></div>
       {slot && <div><dt>Current assignment</dt><dd>{slot.department} · {slot.rank} · {slot.callsign}</dd></div>}
       {assigning && <div><dt>New assignment</dt><dd>{values.department} · {values.rank} · {values.callsign}</dd></div>}
-      {['link', 'appoint'].includes(action) && <div><dt>FiveM citizen ID</dt><dd>{values.citizenId}</dd></div>}
+      {!websiteOnly && ['link', 'appoint'].includes(action) && <div><dt>FiveM citizen ID</dt><dd>{values.citizenId}</dd></div>}
       {action === 'appoint' && <div><dt>Roster sex</dt><dd>{values.sex}</dd></div>}
       {action === 'strike' && <div><dt>Total strikes</dt><dd>{person.strikes} → {Number(person.strikes) + values.amount}</dd></div>}
       {values.reason && <div><dt>Reason</dt><dd>{values.reason}</dd></div>}
     </dl>
     {action === 'fire' && <p className="pd-warning">This will release the rank and callsign. Badge #{person.badge} stays with this officer.</p>}
     {action === 'appoint' && <p>The server will assign a permanent badge or reuse this officer’s existing badge.</p>}
-    {['appoint', 'fire', 'decline'].includes(action) && <p>This action queues a notice in the PD response channel on Discord.</p>}
+    {websiteOnly ? <p>Only website records will change. Check Operations for message previews.</p> : ['appoint', 'fire', 'decline'].includes(action) && <p>This action queues a notice in the PD response channel on Discord.</p>}
   </div>;
 }
 
-export default function Personnel({ application, slot, slots, close, success, reload, sop }) {
+export default function Personnel({ websiteOnly, application, slot, slots, close, success, reload, sop }) {
   const { actorId } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
@@ -101,7 +101,7 @@ export default function Personnel({ application, slot, slots, close, success, re
   return <Drawer eyebrow={application ? 'Interview result' : linking ? 'Account link' : 'Officer record'}
     title={person.icName} onClose={close} pending={pending}>
     {review ? <>
-      <Confirmation action={action} person={person} slot={slot} values={values} />
+      <Confirmation websiteOnly={websiteOnly} action={action} person={person} slot={slot} values={values} />
       <Problem error={error} write retry={conflict ? reload : undefined} action="Reload records" />
       <div className="pd-actions">
         <button type="button" className={['decline', 'fire'].includes(action) ? 'pd-danger' : 'pd-btn'}
@@ -111,7 +111,7 @@ export default function Personnel({ application, slot, slots, close, success, re
         <button type="button" className="pd-link" disabled={pending} onClick={() => setReview(false)}>Back to form</button>
       </div>
     </> : <form className="pd-form" autoComplete="off" onSubmit={e => { e.preventDefault(); if (!own) setReview(true); }}>
-      <p className="pd-caption">{application ? 'Application #' + application.id + ' · Discord ' + person.discordId :
+      <p className="pd-caption">{application ? (application.test ? 'Test interview' : 'Application #' + application.id) + ' · Discord ' + person.discordId :
         slot.department + ' · ' + slot.rank + ' · ' + slot.callsign + ' · Badge #' + person.badge}</p>
       {linking ? <label>Discord ID
         <input type="text" required pattern="[0-9]{17,20}" inputMode="numeric" autoComplete="off" maxLength={20}
@@ -126,7 +126,7 @@ export default function Personnel({ application, slot, slots, close, success, re
         </select>
       </label>}
       {assigning && <Assignment slots={slots} values={values} update={update} />}
-      {(linking || action === 'appoint') && <label>FiveM citizen ID
+      {!websiteOnly && (linking || action === 'appoint') && <label>FiveM citizen ID
         <input required type="text" maxLength={50} pattern="[A-Za-z0-9_\-]{1,50}" autoComplete="off"
           title="Use the exact in-game character ID, consisting of letters, numbers, hyphens or underscores" value={values.citizenId}
           onChange={e => update({ citizenId: e.target.value.trim() })} />

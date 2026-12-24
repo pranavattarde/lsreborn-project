@@ -2,32 +2,41 @@ import { useContext, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, FilterX, Search, UserRound } from 'lucide-react';
 import { PDContext, useResource } from './api';
 import { canLink, canManage, departmentName, filterSlots, slotKey, unique } from './rosterModel';
-import { Empty, Filter, Problem, Refresh, SearchBox, Status } from './shared';
+import { Empty, Filter, Problem, Refresh, SearchBox, Status, Success } from './shared';
+import Records from './Records';
+import EditOfficer from './EditOfficer';
 
-const serviceNames = { sheet: 'Google Sheets', game: 'FiveM', discord: 'Discord' };
+const serviceNames = { game: 'FiveM', discord: 'Discord', government: 'Government bot' };
 const states = { available: 'Available', occupied: 'Occupied', pending: 'Pending', reserved: 'Reserved' };
 
 export function Connections({ sync }) {
+  if (sync.websiteOnly) return sync.rosterReady ? null :
+    <p className="pd-warning" role="status">The department roster is awaiting its first import.</p>;
   return <div className="pd-connections">
     <div>
       <span className="pd-eyebrow">Integrations</span>
+      {sync.backup && <span data-ready="true"><Check size={14} />Google backup <small>Enabled</small></span>}
       {Object.entries(serviceNames).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
         {sync[key] ? <Check size={14} /> : <CircleAlert size={14} />}{name}
         <small>{sync[key] ? 'Configured' : 'Not configured'}</small>
       </span>)}
     </div>
-    {!sync.rosterReady && <p role="status">The roster needs to be connected and verified before you can make personnel changes.</p>}
+    {!sync.rosterReady && <p role="status">Import the department roster to enable personnel changes.</p>}
     {!!sync.pending && <p role="status">{sync.pending} pending updates. Check activity in Management before repeating a change.</p>}
   </div>;
 }
 
 const defaults = { department: '', rank: '', state: '', query: '' };
 
-function Positions({ slots, sync }) {
+function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilters }) {
   const { visit, actorId } = useContext(PDContext);
-  const [filters, setFilters] = useState(defaults);
   const chosen = slots.filter(slot => !filters.department || slot.department === filters.department);
-  const visible = filterSlots(slots, filters);
+  const visible = filterSlots(slots, { ...filters, query: '' }).filter(slot => {
+    const person = slot.officer;
+    return [slot.department, slot.rank, slot.callsign, slot.legacyHandle, ...(slot.units || []),
+      person?.icName, person?.badge, person?.discordId, person?.citizenId, person && slot.status]
+      .some(v => v != null && String(v).toLowerCase().includes(filters.query.trim().toLowerCase()));
+  });
   const ranks = unique(chosen, 'rank');
   const open = chosen.filter(slot => slot.state === 'available').length;
   const assigned = chosen.filter(slot => slot.officer).length;
@@ -44,10 +53,11 @@ function Positions({ slots, sync }) {
     </div>
     <div className="pd-roster-summary">
       <h3>{filters.department ? departmentName(filters.department) : 'All departments'}</h3>
-      <p><b>{assigned}</b> assigned <b>{open}</b> available <b>{chosen.length}</b> positions</p>
+      <p><b>{assigned}</b> assigned <b>{open}</b> available <b>{chosen.length}</b> positions
+        {nextBadge && <><b>#{nextBadge}</b> next badge</>}</p>
     </div>
     <div className="pd-filters">
-      <SearchBox value={filters.query} onChange={query => setFilters({ ...filters, query })} label="Search name, badge, callsign or ID" />
+      <SearchBox value={filters.query} onChange={query => setFilters({ ...filters, query })} label="Search name, badge, callsign, ID or unit" />
       <Filter label="Rank" value={filters.rank} onChange={rank => setFilters({ ...filters, rank })}>
         <option value="">All ranks</option>
         {ranks.map(rank => <option key={rank} value={rank}>{rank} ({chosen.filter(s => s.rank === rank).length})</option>)}
@@ -63,7 +73,7 @@ function Positions({ slots, sync }) {
     <p className="pd-caption" role="status">Showing {visible.length} of {chosen.length} positions</p>
     {!visible.length ? <Empty icon={Search} title="No positions match these filters">
       <button className="pd-link" onClick={() => setFilters(defaults)}>Clear filters</button>
-    </Empty> : <table className="pd-table">
+    </Empty> : <table className="pd-table pd-rec-positions">
       <thead><tr>
         <th>Callsign</th><th>Officer</th><th>Rank</th><th>Badge</th><th>Strikes</th><th>Status</th><th aria-label="Actions" />
       </tr></thead>
@@ -73,17 +83,31 @@ function Positions({ slots, sync }) {
           const manage = canManage(slot);
           const link = canLink(slot);
           const status = states[slot.state] || slot.state;
+          const own = !!actorId && person?.discordId === actorId;
+          const service = /^acitve$/i.test(slot.status) ? 'Active' : slot.status;
           return <tr key={slotKey(slot)} data-state={slot.state}>
             <td data-title="Callsign"><b>{slot.callsign || '—'}</b></td>
-            <td data-title="Officer">{person?.icName || '—'}</td>
-            <td data-title="Rank">{slot.rank}<small>{slot.department}</small></td>
+            <td data-title="Officer"><div>{person?.icName || '—'}
+              {person && <small>{slot.legacyHandle || person.discordId}</small>}</div></td>
+            <td data-title="Rank"><div>{slot.rank}<small>{[slot.department, ...(slot.units || [])].join(' · ')}</small></div></td>
             <td data-title="Badge">{person?.badge ? '#' + person.badge : '—'}</td>
             <td data-title="Strikes">{person ? <span className="pd-strikes" data-level={person.strikes}>{person.strikes}/3</span> : '—'}</td>
-            <td data-title="Status"><span className="pd-state">{status}</span></td>
-            <td>{person?.discordId === actorId ? <small>Your record</small> : (manage || link) && <button type="button" className="pd-link" disabled={!sync.rosterReady}
-              aria-label={(link ? 'Link ' : 'Manage ') + person.icName} onClick={() => visit('management?position=' + encodeURIComponent(slotKey(slot)))}>
-              {link ? 'Link' : 'Manage'} <ChevronRight size={15} />
-            </button>}</td>
+            <td data-title="Status"><div><span className="pd-state">{status}</span>{person && service && <small>{service}</small>}</div></td>
+            <td>{own ? <small>Your record</small> : <div className="pd-rec-actions">
+              {editOfficer && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
+                onClick={() => editOfficer(slot)} title={slot.department + ' · ' + slot.callsign}>
+                {person ? 'Edit officer' : 'Assign officer'}
+              </button>}
+              {edit && person?.badge && person.icName && (manage || link) &&
+                <button type="button" className="pd-link" disabled={!sync.rosterReady}
+                  aria-label={'Edit status and units for ' + person.icName} onClick={() => edit(slot)}>
+                  {slot.department === 'SASP' ? 'Status' : 'Status & units'}
+                </button>}
+              {(manage || link) && <button type="button" className="pd-link" disabled={!sync.rosterReady}
+                aria-label={(link ? 'Link ' : 'Manage ') + person.icName} onClick={() => visit('management?position=' + encodeURIComponent(slotKey(slot)))}>
+                {link ? 'Link' : 'Manage'} <ChevronRight size={15} />
+              </button>}
+            </div>}</td>
           </tr>;
         })}
       </tbody>
@@ -94,6 +118,14 @@ function Positions({ slots, sync }) {
 export default function Roster() {
   const { data, loading, error, refresh } = useResource('/state');
   const { visit } = useContext(PDContext);
+  const [selected, select] = useState(null);
+  const [message, setMessage] = useState('');
+  const [filters, setFilters] = useState(defaults);
+  function success(result) {
+    select(null);
+    setMessage(result ? result.message || 'Roster updated.' : '');
+    refresh();
+  }
   return <>
     <div className="pd-title">
       <h2>Department roster</h2>
@@ -101,11 +133,16 @@ export default function Roster() {
       <Refresh busy={loading} onClick={refresh} label="Refresh roster" />
     </div>
     {loading && <Status label="Loading the roster" />}
+    <Success message={message} />
     <Problem error={error} retry={refresh} />
     {data && <>
       <Connections sync={data.sync} />
-      {data.slots.length ? <Positions slots={data.slots} sync={data.sync} /> :
-        <Empty icon={UserRound} title="No positions available"><p>Connect the department roster to load ranks and callsigns.</p></Empty>}
+      {data.sync.rosterReady && typeof data.sync.websiteOnly === 'boolean'
+        ? <Records refreshRoster={success}>{edit => <Positions slots={data.slots} sync={data.sync} edit={edit} filters={filters} setFilters={setFilters}
+            editOfficer={slot => { setMessage(''); select(slot); }} nextBadge={data.nextBadge} />}</Records>
+        : data.slots.length ? <Positions slots={data.slots} sync={data.sync} filters={filters} setFilters={setFilters} /> :
+          <Empty icon={UserRound} title="No positions available"><p>Import the roster to load ranks and callsigns.</p></Empty>}
+      {selected && <EditOfficer slot={selected} data={data} close={() => select(null)} success={success} />}
     </>}
   </>;
 }

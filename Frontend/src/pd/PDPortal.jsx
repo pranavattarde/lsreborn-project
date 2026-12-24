@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, LockKeyhole, LogOut, Monitor, ShieldCheck, Users } from 'lucide-react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Activity, ArrowLeft, ArrowUpRight, LockKeyhole, LogOut, Monitor, ShieldCheck, Users } from 'lucide-react';
 import { startDiscordLogin } from '../auth';
-import { PDContext } from './api';
-import { Empty } from './shared';
+import { PDContext, useResource } from './api';
+import Operations from './Operations';
+import { Empty, Problem, Status } from './shared';
 import MDT from './MDT';
 import Roster from './Roster';
 import Management from './Management';
@@ -11,11 +12,23 @@ import './pd.css';
 const pages = [
   { id: 'mdt', title: 'MDT', icon: Monitor, view: MDT },
   { id: 'roster', title: 'Roster', icon: Users, view: Roster },
-  { id: 'management', title: 'Management', icon: ShieldCheck, view: Management }
+  { id: 'management', title: 'Management', icon: ShieldCheck, view: Management },
+  { id: 'operations', title: 'Operations', icon: Activity, view: Operations }
 ];
 
 function pageFromHash() {
   return pages.find(item => '#' + item.id === window.location.hash.split('?')[0]) || pages[0];
+}
+
+function Workspace({ children }) {
+  const ctx = useContext(PDContext);
+  const { data, loading, error, refresh } = useResource('/workspace');
+  if (loading) return <Status label="Opening police workspace" />;
+  if (error) return <Problem error={error} retry={refresh} />;
+  return <PDContext.Provider value={{ ...ctx, workspace: data.workspace }}>
+    {data.workspace === 'website' && <p className="pd-mode"><i />Website testing <span>PD changes stay here. FiveM, Discord and Google Sheets are disconnected.</span></p>}
+    {children}
+  </PDContext.Provider>;
 }
 
 function Masthead() {
@@ -106,12 +119,12 @@ export default function PDPortal({ user, setPage, onLogout }) {
                 Applications <ArrowUpRight size={15} />
               </button>
             </nav>
-            <main className="pd-section" key={page.id}>
+            <Workspace><main className="pd-section" key={page.id}>
               {page.id === 'mdt' && mdtIssue ? <Empty icon={LockKeyhole} title="MDT access unavailable">
                 <p>{mdtIssue}</p>
                 <button type="button" className="pd-btn" onClick={() => setMdtIssue('')}>Retry MDT</button>
               </Empty> : <View />}
-            </main>
+            </main></Workspace>
           </div>
         </>}
         <footer className="pd-bottom">
