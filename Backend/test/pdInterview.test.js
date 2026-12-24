@@ -24,8 +24,13 @@ test.beforeEach(() => {
             claimCount++;
             return [{affectedRows:1}];
         }
+        if (sql.includes("SET interview_delivery='posting'")) {
+            if (row.interview_delivery !== 'sending' || row.interview_at !== values[2] || row.decided) return [{affectedRows:0}];
+            row.interview_delivery = 'posting';
+            return [{affectedRows:1}];
+        }
         if (sql.startsWith('UPDATE pd_applications SET interview_delivery=?')) {
-            assert.equal(row.interview_delivery,'sending');
+            if (!['sending','posting'].includes(row.interview_delivery)) return [{affectedRows:0}];
             [row.interview_delivery,row.messageId,row.retry] = values;
             return [{affectedRows:1}];
         }
@@ -59,15 +64,31 @@ test('new approval has exact recipient, date, IC name, attire and venue; no arbi
     assert.ok(post.content.includes('John \\*\\*Doe\\*\\* @\u200beveryone'));
     assert.equal(post.enforce_nonce,true);
 });
-test('legacy approved applications send without any fabricated date or time', async () => {
+test('legacy approvals without a scheduled time cannot send on startup or direct retry', async () => {
     row.interview_at = null;
     await pdInterview.runOnce();
-    assert.equal(row.interview_delivery,'sent');
-    const post=JSON.parse(calls[1].options.body);
-    assert.match(post.content,/Your interview will take place at \*\*MRPD\*\*/);
-    assert.doesNotMatch(post.content,/\d{2}:\d{2}|\d{2}\/\d{2}\/\d{4}|scheduled for/);
-    await pdInterview.runOnce();
-    assert.equal(calls.length,2);
+    assert.equal(await pdInterview.send(row.id),'unscheduled');
+    assert.equal(calls.length,0);
+});
+test('the interview scheduler cannot accidentally use the PD outcome channel', async () => {
+    process.env.PD_INTERVIEW_CHANNEL_ID = '1519956243144511558';
+    assert.equal(await pdInterview.send(row.id),'pending');
+    assert.equal(calls.length,0);
+});
+test('an outcome recorded prior to the final send suppresses the pending invitation', async () => {
+    row.decided = true;
+    assert.equal(await pdInterview.send(row.id),'superseded');
+    assert.equal(row.interview_delivery,'superseded');
+    assert.equal(calls.filter(call=>call.options.method==='POST').length,0);
+});
+test('an outcome recorded while Discord validates the channel wins the race', async () => {
+    global.fetch = async (_, options) => {
+        calls.push(options.method);
+        row.interview_delivery = 'superseded';
+        return Response.json({id:channel,guild_id:guild,type:0});
+    };
+    assert.equal(await pdInterview.send(row.id),'superseded');
+    assert.deepEqual(calls,['GET']);
 });
 test('parallel API and retry claims send only once', async () => {
     await Promise.all([pdInterview.send(row.id),pdInterview.send(row.id)]);

@@ -197,7 +197,7 @@ const StorePage = () => {
                                         src={item.image_url}
                                         alt={item.name}
                                         className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl transition-transform duration-500 group-hover:scale-105"
-                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
+                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/wolf.png")) e.currentTarget.src = "/wolf.png"; }}
                                     />
 
                                     {/* Category Pill */}
@@ -290,7 +290,7 @@ const StorePage = () => {
                                 src={selectedItem.image_url}
                                 alt={selectedItem.name}
                                 className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl"
-                                onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
+                                onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/wolf.png")) e.currentTarget.src = "/wolf.png"; }}
                             />
                             <div className={`absolute bottom-3 right-3 z-20 bg-gray-950/90 backdrop-blur-md px-3.5 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 shadow-xl ${
                                 selectedItem.currency === 'INR' 

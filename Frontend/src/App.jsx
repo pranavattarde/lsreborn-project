@@ -23,17 +23,18 @@ import DepartmentApp from './pages/DepartmentApps';
 import JobManagement from './pages/staff/JobManagement';
 import StorePage from './pages/StorePage';
 import LifeAtLSR from './pages/LifeAtLSR';
+const PDPortal = React.lazy(() => import('./pd/PDPortal.jsx'));
 
 const titles = {
   home: 'Home', apply: 'Applications', rules: 'Rulebook', 'life-at-lsr': 'Life at LSR',
   news: 'News', queue: 'Queue', store: 'Store', dashboard: 'Staff dashboard',
   'job-dashboard': 'Department reviews', quiz: 'Whitelist quiz', 'apply-pd': 'Police department',
-  'apply-ems': 'Emergency medical services', 'apply-staff': 'Staff application'
+  'apply-ems': 'Emergency medical services', 'apply-staff': 'Staff application', pd: 'PD portal'
 };
 const pages = new Set(Object.keys(titles));
 const forms = new Set(['quiz', 'apply-pd', 'apply-ems', 'apply-staff']);
 const staff = new Set(['dashboard', 'job-dashboard']);
-const privatePages = new Set(['apply', 'queue', ...forms, ...staff]);
+const privatePages = new Set(['apply', 'queue', 'pd', ...forms, ...staff]);
 
 function pageFromLocation() {
   const path = window.location.pathname.replace(/^\/|\/$/g, '');
@@ -171,7 +172,7 @@ export default function App() {
   // Refresh Discord roles when members return to the portal. Recheck
   // periodically during reviews to close revoked private detail dialogs.
   useEffect(() => {
-    const reviewing = ['dashboard', 'job-dashboard'].includes(page);
+    const reviewing = ['dashboard', 'job-dashboard', 'pd'].includes(page);
     if (!user?.id || (!reviewing && page !== 'apply')) return;
     const verify = () => {
       if (document.visibilityState === 'visible') checkAuthStatus();
@@ -202,6 +203,8 @@ export default function App() {
   };
 
   const canReview = user && (user.isStaff || user.isAdmin || user.isPDLead || user.isEMSLead);
+  const policePortal = page === 'pd' && user?.inGuild && user.isPDManagement === true;
+  const ownNavigation = page === 'home' || policePortal;
   const isForm = forms.has(page);
   const renderCurrentPage = () => {
     if (user && !user.inGuild && privatePages.has(page)) {
@@ -219,9 +222,10 @@ export default function App() {
       );
     }
 
-    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead].join('/');
+    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead, user?.isPDManagement].join('/');
     const pageMap = {
-      home: <HomePage setPage={setPage} onApplyClick={() => navigate('apply')} onQueueClick={() => navigate('queue')} />,
+      home: <HomePage user={user} navigate={navigate} canReview={canReview}
+        login={() => setLoginPage('home')} logout={handleLogout} />,
       apply: <ApplicationPage user={user} setPage={setPage} />,
       quiz: <QuizPage user={user} setPage={setPage} />,
       'apply-pd': <DepartmentApp type="pd" user={user} />,
@@ -233,7 +237,10 @@ export default function App() {
       'life-at-lsr': <LifeAtLSR user={user} />,
       queue: <QueuePage user={user} setPage={setPage} />,
       dashboard: <StaffDashboard key={permissionKey} user={user} setPage={setPage} onLogout={handleLogout} />,
-      'job-dashboard': <JobManagement key={permissionKey} user={user} />
+      'job-dashboard': <JobManagement key={permissionKey} user={user} />,
+      pd: <React.Suspense fallback={<div className="py-32 text-center" role="status">Opening PD portal…</div>}>
+        <PDPortal key={permissionKey} user={user} setPage={setPage} onLogout={handleLogout} />
+      </React.Suspense>
     };
 
     if (privatePages.has(page) && !user) {
@@ -248,13 +255,13 @@ export default function App() {
       );
     }
 
-    if ((page === 'dashboard' && !canReview) ||
+    if ((page === 'pd' && !policePortal) || (page === 'dashboard' && !canReview) ||
         (page === 'job-dashboard' && !(user.isAdmin || user.isPDLead || user.isEMSLead))) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
           <Card className="text-center max-w-lg mx-auto">
             <h2 className="text-2xl font-bold text-red-500 mb-4">Restricted Access</h2>
-            <p className="text-gray-300 mb-6">You do not have the required permissions to view the Staff Dashboard.</p>
+            <p className="text-gray-300 mb-6">{page === 'pd' ? 'The PD management role is required to view police records.' : 'You do not have the required permissions to view the Staff Dashboard.'}</p>
             <AnimatedButton onClick={() => setPage('home')} className="bg-gray-700">Return Home</AnimatedButton>
           </Card>
         </div>
@@ -283,10 +290,10 @@ export default function App() {
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
         <div className={'night-page route-' + page}>
-          <Motion.div className="read-progress" style={{ scaleX: scrollYProgress }} />
+          {!ownNavigation && <><Motion.div className="read-progress" style={{ scaleX: scrollYProgress }} />
           <Header key={'header-' + page} page={page} active={isForm ? 'apply' : page} titles={titles}
             user={user} canReview={canReview} navigate={navigate}
-            login={() => setLoginPage(page)} logout={handleLogout} />
+            login={() => setLoginPage(page)} logout={handleLogout} /></>}
           <LoginModal isOpen={!!loginPage} destination={loginPage} onClose={() => setLoginPage(null)} />
           {notice && (
             <div role="status" className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-max max-w-[90vw] px-4 py-3 bg-gray-900 text-white border border-cyan-500/30 rounded-xl">
@@ -295,7 +302,7 @@ export default function App() {
               <button onClick={() => setNotice('')} aria-label="Dismiss" className="ml-3 text-gray-300">×</button>
             </div>
           )}
-          <div id="current-view" tabIndex={-1} key={page} className={page === 'home' ? '' :
+          <div id="current-view" tabIndex={-1} key={page} className={page === 'home' || policePortal ? '' :
             'inner-view ' + (isForm ? 'form-view ' : '') + (staff.has(page) ? 'staff-view' : '')}>
             {isForm && <a className="crumb" href="/apply" onClick={event => {
               if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -304,12 +311,12 @@ export default function App() {
             }}><ArrowLeft size={16} />Application Center</a>}
             {renderCurrentPage()}
           </div>
-          <Footer setPage={navigate} />
+          {!ownNavigation && <><Footer setPage={navigate} />
           <div className="back-top">
             <button onClick={() => window.scrollTo({ top: 0, behavior: reducedMotion ? 'instant' : 'smooth' })}>
               Back to top <ArrowUp size={14} />
             </button>
-          </div>
+          </div></>}
         </div>
       </MotionConfig>
     </ErrorBoundary>

@@ -340,6 +340,10 @@ const JobManagement = ({ user }) => {
                                             View Full Application <ChevronDown size={16} />
                                         </button>
 
+                                        {activeTab === 'pd' && user.isPDManagement && app.status === 'approved' && (
+                                            <a className="ml-auto text-sm font-bold text-cyan-300 hover:underline"
+                                                href={'/pd#management?application=' + app.id}>Interview result →</a>
+                                        )}
                                         {app.status === 'pending' && (
                                             <div className="flex gap-2 ml-auto">
                                                 <button onClick={() => handleAction(app.id, 'approved')} className="bg-green-600 hover:bg-green-500 text-white p-2 rounded-lg transition-colors" title="Approve"><CheckCircle size={18} /></button>

@@ -4,6 +4,7 @@ const { botToken, guild } = require('./discordReadiness');
 
 const productionGuild = '1322660458888695818';
 const productionChannel = '1519955434096689283';
+const outcomeChannel = '1519956243144511558';
 const validId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
 const interval = 15000;
 let timer, running;
@@ -32,6 +33,7 @@ function formatSchedule(value) {
 function destination() {
     // The explicit production destination may never leak to a test guild.
     const configured = process.env.PD_INTERVIEW_CHANNEL_ID?.trim();
+    if (configured === outcomeChannel) return undefined;
     return configured || (guild() === productionGuild ? productionChannel : undefined);
 }
 function notification(row) {
@@ -43,7 +45,7 @@ function notification(row) {
     return {
         content: '<@' + row.discord_id + '> | **IC Name: ' + name + '**\n\n' +
             'Congratulations! Your Police Department application has been accepted.\n' +
-            (row.interview_at ? 'Your interview is scheduled for **' + formatSchedule(row.interview_at) + '** (IST) at **MRPD**. ' : 'Your interview will take place at **MRPD**. ') +
+            'Your interview is scheduled for **' + formatSchedule(row.interview_at) + '** (IST) at **MRPD**. ' +
             'Hope to see you on time. Please be prepared and make sure to wear **formal attire**.',
         allowed_mentions: { parse: [], users: [row.discord_id], roles: [], replied_user: false },
         nonce: 'lsr-pd-' + row.id,
@@ -58,19 +60,38 @@ async function request(path, method, body) {
     });
 }
 async function update(id, state, messageId = null, retryAt = 0) {
-    await db.query("UPDATE pd_applications SET interview_delivery=?, interview_message_id=?, interview_retry_at=? WHERE id=? AND interview_delivery='sending'",
+    await db.query("UPDATE pd_applications SET interview_delivery=?, interview_message_id=?, interview_retry_at=? WHERE id=? AND interview_delivery IN ('sending','posting')",
         [state, messageId, retryAt, id]);
+}
+async function beginPost(id, time) {
+    // The result transaction locks this same row and cancels pending or
+    // preflight work. Never hold a database connection while calling Discord.
+    const sql = "UPDATE pd_applications SET interview_delivery='posting', interview_retry_at=?" +
+        " WHERE id=? AND status='approved' AND interview_delivery='sending' AND interview_at=?";
+    const values = [Date.now() + 15000, id, time];
+    try {
+        const [claim] = await db.query(sql +
+            ' AND NOT EXISTS (SELECT 1 FROM pd_decisions d WHERE d.application_id=pd_applications.id)', values);
+        return claim.affectedRows === 1;
+    } catch (err) {
+        // The original scheduler also runs on installations without the PD
+        // portal. Permission failures and connection errors must not bypass it.
+        if (!['ER_NO_SUCH_TABLE','42P01'].includes(err.code) || !/pd_decisions/i.test(err.message)) throw err;
+        const [claim] = await db.query(sql, values);
+        return claim.affectedRows === 1;
+    }
 }
 async function deliver(id) {
     const token = botToken(), channel = destination();
     if (!token || !validId(channel)) return 'pending';
     const [[row]] = await db.query("SELECT id, discord_id, character_name, interview_at, interview_delivery FROM pd_applications WHERE id=? AND status='approved'", [id]);
     if (!row) return 'unavailable';
+    if (!row.interview_at) return 'unscheduled';
     if (row.interview_delivery !== 'pending') return row.interview_delivery || 'unscheduled';
     const [claimed] = await db.query("UPDATE pd_applications SET interview_delivery='sending' WHERE id=? AND status='approved' AND interview_delivery='pending' AND interview_retry_at<=?",
         [id, Date.now()]);
     if (!claimed.affectedRows) return 'pending';
-    if (row.interview_at && !validSchedule(row.interview_at)) {
+    if (!validSchedule(row.interview_at)) {
         await update(id, 'expired');
         return 'expired';
     }
@@ -98,6 +119,14 @@ async function deliver(id) {
     } catch {
         await update(id, 'pending', null, Date.now() + 60000);
         return 'pending';
+    }
+    if (!validSchedule(row.interview_at)) {
+        await update(id, 'expired');
+        return 'expired';
+    }
+    if (!await beginPost(id, row.interview_at)) {
+        await update(id, 'superseded');
+        return 'superseded';
     }
     let response;
     try {
@@ -142,7 +171,7 @@ function runOnce() {
     if (running) return running;
     if (!botToken() || !validId(destination())) return Promise.resolve();
     running = (async () => {
-        const [rows] = await db.query("SELECT id FROM pd_applications WHERE status='approved' AND interview_delivery='pending' AND interview_retry_at<=? ORDER BY interview_retry_at, id LIMIT 8", [Date.now()]);
+        const [rows] = await db.query("SELECT id FROM pd_applications WHERE status='approved' AND interview_at IS NOT NULL AND interview_delivery='pending' AND interview_retry_at<=? ORDER BY interview_retry_at, id LIMIT 8", [Date.now()]);
         for (const row of rows) await send(row.id);
     })().catch(() => console.warn('[PD INTERVIEW] Retry worker deferred.')).finally(() => { running = null; });
     return running;

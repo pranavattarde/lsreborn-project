@@ -9,13 +9,15 @@
     "lint": "eslint src",
     "preview": "vite preview",
     "test": "node --test test/auth.test.js",
-    "test:browser": "node qa/browser.cjs"
+    "test:browser": "node qa/browser.cjs",
+    "test:pd": "node qa/pd.cjs"
   },
   "dependencies": {
     "framer-motion": "^11.3.19",
     "lucide-react": "^0.416.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "three": "^0.179.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

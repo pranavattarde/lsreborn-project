@@ -121,7 +121,7 @@ const QueuePage = ({ user }) => {
         { type: 'pro', title: 'Pro Priority', icon: Crown, desc: "Good priority access." },
         { type: 'starter', title: 'Starter Priority', icon: Crown, desc: "Basic priority access." },
         { type: 'rookie', title: 'Rookie Priority', icon: Crown, desc: "Entry-level priority access." },
-        { type: 'normal', title: 'Normal', icon: Users, desc: "Standard queue for whitelisted players." },
+        { type: 'normal', title: 'Normal', icon: Users, desc: "Standard queue for eligible players." },
     ];
 
 

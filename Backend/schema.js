@@ -54,9 +54,9 @@ async function initializeForms() {
         await ensure(name + '_applications', `id ${identity} PRIMARY KEY, discord_id VARCHAR(255), status VARCHAR(50) DEFAULT 'pending'`,
             { ...common, ...extra }, 'discord_id');
     }
-    // Existing approvals predate interview scheduling. Queue exactly once,
-    // without fabricating a date. Repeated initialization never resets delivery.
-    await db.query("UPDATE pd_applications SET interview_delivery='pending', interview_retry_at=0 WHERE status='approved' AND interview_delivery IS NULL AND interview_at IS NULL");
+    // Existing approvals have no interview appointment. Leave past receipts
+    // intact and suppress old, unsent invites even after a server restart.
+    await db.query("UPDATE pd_applications SET interview_delivery='unscheduled', interview_retry_at=0 WHERE status='approved' AND interview_at IS NULL AND (interview_delivery IS NULL OR interview_delivery='pending')");
     await db.query(`INSERT ${pg ? '' : 'IGNORE '}INTO form_settings (form_name, is_open, type) VALUES
         ('whitelist', 1, 'quiz'), ('pd', 1, 'form'), ('ems', 1, 'form'), ('staff', 1, 'form')
         ${pg ? 'ON CONFLICT (form_name) DO NOTHING' : ''}`);

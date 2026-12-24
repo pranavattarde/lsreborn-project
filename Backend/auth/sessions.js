@@ -75,11 +75,11 @@ function createSessions({ clock = Date.now, refresh = loadUser, limit = 5000, on
         return lookup(token)?.profile?.id;
     }
 
-    async function userFor(token) {
+    async function userFor(token, { refreshRoles = false } = {}) {
         const session = lookup(token);
         if (!session) return null;
         const key = digest(token);
-        if (!session.user || session.refreshAt <= clock()) {
+        if (refreshRoles || !session.user || session.refreshAt <= clock()) {
             // Coalesce simultaneous page requests for one session only.
             session.loading ??= refresh(session).then(user => {
                 session.user = user;

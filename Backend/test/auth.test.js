@@ -12,7 +12,7 @@ const challenge = verifier => createHash('sha256').update(verifier).digest('base
 
 test('only current Discord membership grants the exact allowlist role, independently of whitelist and staff', async t => {
     const { loadUser } = require('../auth/discord');
-    const keys = ['MASTER_ADMIN_ID','ALLOWLISTED_ROLE_ID','WHITELISTED_ROLE_ID','STAFF_ROLE_ID','LSR_ADMIN_ROLE_ID'];
+    const keys = ['MASTER_ADMIN_ID','ALLOWLISTED_ROLE_ID','WHITELISTED_ROLE_ID','STAFF_ROLE_ID','LSR_ADMIN_ROLE_ID','PD_HIGH_COMMAND_ROLE_ID'];
     for (const key of keys) {
         const old = process.env[key];
         delete process.env[key];
@@ -36,6 +36,15 @@ test('only current Discord membership grants the exact allowlist role, independe
     assert.equal(departed.inGuild || departed.isAllowlisted, false);
     process.env.MASTER_ADMIN_ID = member.profile.id;
     assert.equal((await loadUser(member)).isAllowlisted, false);
+    assert.equal((await loadUser(member)).isPDManagement, false);
+    roles = ['1323071939476066344'];
+    assert.equal((await loadUser(member)).isPDManagement, false);
+    roles = ['1333342119569522729'];
+    assert.equal((await loadUser(member)).isPDManagement, true);
+    process.env.PD_HIGH_COMMAND_ROLE_ID = '4455';
+    assert.equal((await loadUser(member)).isPDManagement, false);
+    roles = ['4455'];
+    assert.equal((await loadUser(member)).isPDManagement, true);
 });
 
 test('private concurrency signal needs two distinct current members with recent activity', async () => {

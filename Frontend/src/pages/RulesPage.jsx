@@ -280,7 +280,7 @@ const CoverPage = () => (
         <div className="w-28 h-28 mb-7 relative group">
             <div className="absolute inset-0 bg-cyan-500 blur-2xl opacity-20 group-hover:opacity-30 transition-opacity duration-500" />
             <div className="relative w-full h-full rounded-2xl border border-white/10 bg-cyan-400/5 flex items-center justify-center shadow-2xl transform transition-transform duration-500 group-hover:rotate-6">
-                <img src="/dragon_logo.png" alt="Dragon Logo" className="w-20 h-20 object-contain drop-shadow-[0_0_12px_rgba(6,182,212,0.8)]" />
+                <img src="/wolf.png" alt="LSReborn wolf" className="w-20 h-20 object-contain drop-shadow-[0_0_12px_rgba(6,182,212,0.8)]" />
             </div>
         </div>
 

@@ -52,7 +52,7 @@ export default function Header({ page, active, titles, user, canReview, navigate
           <div><b>{user?.username || 'Guest'}</b><small>{role}</small></div>
         </div>
         <div className="menu-pages">{navigation.map(link)}{canReview && link('dashboard')}</div>
-        {jobs && <div className="extra-links">{link('job-dashboard')}</div>}
+        {jobs && <div className="extra-links">{user?.isPDManagement && link('pd')}{link('job-dashboard')}</div>}
         <div className="menu-settings">
           <button onClick={() => {
             setMenu(false);

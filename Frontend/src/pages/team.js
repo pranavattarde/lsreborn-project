@@ -28,5 +28,5 @@ export const teamMembers = [
         { name: 'Danny', role: 'EMS Management & Staff', desc: 'Fastest response in the server', hidden: true, image: '/Media/Danny-Avatar.png' },
         { name: 'Cheeku', role: 'Staff', desc: 'Most Peaceful guy, never ever abuses', hidden: true, image: '/Media/Draken-Avatar.png' },
         { name: 'Wangu', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/Media/Wangu-Avatar.png' },
-        { name: 'Leo', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/dragon_logo.png' },
+        { name: 'Leo', role: 'Core team', desc: 'Richest grinder even more available than support bots', hidden: true, image: '/wolf.png' },
     ];

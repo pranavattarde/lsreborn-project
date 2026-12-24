@@ -1,0 +1,185 @@
+import { useContext, useState } from 'react';
+import { ArrowUpRight, ChevronRight, ClipboardCheck, History, Users } from 'lucide-react';
+import { PDContext, useCommand, useResource } from './api';
+import { canLink, canManage, filterSlots, localDate, slotKey } from './rosterModel';
+import { Connections } from './Roster';
+import Personnel from './Personnel';
+import { Empty, Problem, Refresh, SearchBox, Status, Success } from './shared';
+
+const labels = {
+  appoint: 'Appointed', decline: 'Interview declined', fire: 'Service terminated',
+  strike: 'Strikes updated', transfer: 'Assignment changed', link: 'Officer linked'
+};
+const integrations = { game: 'FiveM', sheet: 'Sheets', discord: 'Discord' };
+const issueHelp = {
+  offline: 'Waiting for the officer to join FiveM on the linked character.',
+  identity_mismatch: 'Verify the Discord account and citizen ID before retrying.',
+  mapping_missing: 'The department or rank needs a game job and grade mapping.',
+  job_conflict: 'Check the existing job on the linked character.',
+  multiple_jobs: 'Resolve overlapping police jobs in the game first.',
+  callsign_conflict: 'Another character has this callsign. Reconcile it in the game first.',
+  badge_conflict: 'The badge differs from the game record. Check both records.',
+  disabled: 'Enable the roster receiver on the game server.',
+  job_update_failed: 'The game could not save the job change.',
+  invalid_payload: 'Check the receiver version and the assignment details.',
+  unexpected: 'Check the FiveM receiver log before retrying.',
+  sheet_conflict: 'The sheet changed. Check the roster row before retrying.',
+  sheet_unavailable: 'Check the Google Sheets connection and workbook access.',
+  discord_unconfigured: 'Configure the website bot and PD response channel.',
+  discord_403: 'Check that the bot can view the channel, send messages and embed links.',
+  discord_404: 'Check the configured channel ID and bot access.',
+  discord_429: 'Discord is busy. Allow time before retrying.',
+  discord_unavailable: 'Check the response channel for a posted notice before retrying.'
+};
+
+function historyTarget() {
+  const params = new URLSearchParams(window.location.hash.split('?')[1]);
+  if (params.get('application')) return { application: params.get('application') };
+  if (params.get('position')) return { position: params.get('position') };
+  return null;
+}
+
+function Interviews({ applications, ready, choose }) {
+  const { setPage } = useContext(PDContext);
+  return <>
+    <div className="pd-toolbar">
+      <h3>Interview results</h3>
+      <button type="button" className="pd-link" onClick={() => setPage('job-dashboard')}>Review applications <ArrowUpRight size={15} /></button>
+    </div>
+    {!applications.length ? <Empty icon={ClipboardCheck} title="No interviews awaiting a result">
+      <p>Approved PD applications will appear here as soon as they’re accepted.</p>
+    </Empty> : <>
+      <p className="pd-caption">Record the outcome after each interview.</p>
+      <ul className="pd-results">
+        {applications.map(app => <li key={app.id}>
+          <button type="button" disabled={!ready} onClick={() => choose({ application: String(app.id) })}>
+            <div><strong>{app.icName}</strong><small>#{app.id} · Discord {app.discordId}</small></div>
+            <time dateTime={app.submittedAt}>{localDate(app.submittedAt)}</time>
+            <span className="pd-link">Record result <ChevronRight size={15} /></span>
+          </button>
+        </li>)}
+      </ul>
+    </>}
+  </>;
+}
+
+function Officers({ slots, ready, choose }) {
+  const { actorId } = useContext(PDContext);
+  const [query, setQuery] = useState('');
+  const occupied = slots.filter(s => s.officer);
+  const officers = filterSlots(occupied, { query });
+  return <>
+    <div className="pd-toolbar">
+      <h3>Officer records</h3>
+      <SearchBox label="Search officers" value={query} onChange={setQuery} />
+    </div>
+    {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : 'No officers on the roster'} /> :
+      <ul className="pd-results">
+        {officers.map(slot => {
+          const link = canLink(slot);
+          const own = actorId === slot.officer.discordId;
+          const enabled = ready && !own && (link || canManage(slot));
+          return <li key={slotKey(slot)}>
+            <button type="button" disabled={!enabled} onClick={() => choose({ position: slotKey(slot) })}>
+              <div>
+                <strong>{slot.officer.icName}</strong>
+                <small>{slot.department} · {slot.rank} · {slot.callsign || 'No callsign'} {slot.officer.badge && '· Badge #' + slot.officer.badge}</small>
+              </div>
+              <span className="pd-strikes" data-level={slot.officer.strikes}>{slot.officer.strikes}/3 strikes</span>
+              <span className="pd-link">{own ? 'Your record' : link ? 'Link officer' : canManage(slot) ? 'Manage' : slot.state === 'pending' ? 'Pending' : 'Reserved'}
+                {enabled && <ChevronRight size={15} />}</span>
+            </button>
+          </li>;
+        })}
+      </ul>}
+  </>;
+}
+
+function Activity({ history, success }) {
+  const { submit, pending, error } = useCommand();
+  if (!history.length) return <Empty icon={History} title="No management activity yet" />;
+  return <>
+    <Problem error={error} write />
+    <ol className="pd-activity">
+    {history.map(event => <li key={event.id}>
+      <div>
+        <strong>{event.icName} · {labels[event.action] || event.action}</strong>
+        <p className="pd-caption">{[
+          event.department, event.rank, event.callsign, event.badge && '#' + event.badge,
+          event.action === 'strike' && event.strikes + '/3 strikes'
+        ].filter(Boolean).join(' · ')}</p>
+        {event.reason && <p>{event.reason}</p>}
+        <div className="pd-delivery">
+          {Object.entries(integrations).filter(([key]) => event.delivery?.[key]).map(([key, name]) =>
+            <span key={key} data-status={event.delivery[key]}>{name} · {event.delivery[key]}</span>
+          )}
+        </div>
+        {Object.keys(integrations).map(key => event.issues?.[key] &&
+          <p key={key} className="pd-warning">{integrations[key]} · {issueHelp[event.issues[key]] || event.issues[key]}</p>)}
+        {Object.values(event.delivery || {}).includes('blocked') && <button className="pd-link"
+          disabled={pending} onClick={() => submit('/events/' + encodeURIComponent(event.id) + '/retry', {}, success)}>
+          Retry blocked deliveries
+        </button>}
+      </div>
+      <div>
+        <time dateTime={event.createdAt}>{localDate(event.createdAt)}</time>
+        <small>By {event.actorId}</small>
+      </div>
+    </li>)}
+  </ol></>;
+}
+
+export default function Management() {
+  const { actorId } = useContext(PDContext);
+  const { data, loading, error, refresh } = useResource('/state');
+  const [selected, choose] = useState(historyTarget);
+  const [tab, setTab] = useState(selected?.position ? 'Officers' : 'Interviews');
+  const [message, setMessage] = useState('');
+  const slot = selected?.position && data?.slots.find(row => slotKey(row) === selected.position);
+  const application = selected?.application && data?.applications.find(a => String(a.id) === selected.application);
+  const ready = data?.sync.rosterReady;
+  const found = (application && application.discordId !== actorId) ||
+    (slot && slot.officer?.discordId !== actorId && (canLink(slot) || canManage(slot)));
+  function close() {
+    choose(null);
+    if (window.location.hash.includes('?')) window.history.replaceState({}, '', '#management');
+  }
+  function reload() {
+    close();
+    refresh();
+  }
+  function success(result) {
+    setMessage(result.message || 'Change saved. Check activity for delivery status.');
+    reload();
+  }
+  function select(item) {
+    setMessage('');
+    choose(item);
+  }
+  return <>
+    <div className="pd-title">
+      <h2>Management</h2>
+      <Refresh onClick={refresh} busy={loading} label="Refresh management records" />
+    </div>
+    <Success message={message} />
+    {loading && <Status label="Loading management records" />}
+    <Problem error={error} retry={refresh} />
+    {data && <>
+      <Connections sync={data.sync} />
+      <div className="pd-departments">
+        {['Interviews', 'Officers', 'Activity'].map(name =>
+          <button type="button" key={name} aria-pressed={tab === name}
+            onClick={() => { setTab(name); close(); setMessage(''); }}>
+            <strong>{name}</strong>{name === 'Interviews' && <span>{data.applications.length}</span>}
+          </button>
+        )}
+      </div>
+      {tab === 'Interviews' && <Interviews applications={data.applications} ready={ready} choose={select} />}
+      {tab === 'Officers' && <Officers slots={data.slots} ready={ready} choose={select} />}
+      {tab === 'Activity' && <Activity history={data.history} success={success} />}
+      {selected && !found && <p role="alert" className="pd-warning">The selected record is no longer available for action.</p>}
+      {ready && found && <Personnel application={application} slot={slot} slots={data.slots} sop={data.sop}
+        success={success} close={close} reload={reload} />}
+    </>}
+  </>;
+}

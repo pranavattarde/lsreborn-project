@@ -356,7 +356,7 @@ const CatalogManagement = () => {
                                         src={item.image_url} 
                                         alt={item.name}
                                         className="relative z-10 max-h-full max-w-full object-contain rounded-lg drop-shadow-2xl transition-transform duration-500 group-hover:scale-105"
-                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
+                                        onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/wolf.png")) e.currentTarget.src = "/wolf.png"; }}
                                     />
                                     <div className="absolute top-2.5 left-2.5 z-20 bg-gray-950/90 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-semibold text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 shadow-lg">
                                         <Tag size={12} />
@@ -574,7 +574,7 @@ const CatalogManagement = () => {
                                             src={imagePreview}
                                             alt="Preview"
                                             className="w-full h-full object-cover"
-                                            onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/dragon_logo.png")) e.currentTarget.src = "/dragon_logo.png"; }}
+                                            onError={(e) => { e.currentTarget.onerror = null; if (!e.currentTarget.src.endsWith("/wolf.png")) e.currentTarget.src = "/wolf.png"; }}
                                         />
                                     </div>
                                 </div>

@@ -1,0 +1,418 @@
+/* The public pages, application forms and staff tools share the homepage type
+   system. The landing experience and the PD console own their own layouts. */
+@font-face{font-family:LSRDisplay;src:url('/midnight/fonts/anton-latin-400-normal.woff2') format('woff2');font-display:swap}
+@font-face{font-family:LSRMain;src:url('/midnight/fonts/manrope-latin-wght-normal.woff2') format('woff2');font-weight:200 800;font-display:swap}
+@font-face{font-family:LSRMono;src:url('/midnight/fonts/ibm-plex-mono-latin-500-normal.woff2') format('woff2');font-display:swap}
+.night-page:not(.route-home,.route-pd){
+  --bg:#04080e;
+  --ink:#f3f6fb;
+  --accent:#36e3ff;
+  --muted:#acbfce;
+  --panel:#0b1724;
+  --line:#b6dfff2b;
+  --headline:LSRDisplay,Impact,'Arial Narrow',sans-serif;
+  --mono:LSRMono,Consolas,monospace;
+  --header:clamp(78px,10svh,104px);
+  --g:clamp(26px,5.15vw,120px);
+  --wash:linear-gradient(115deg,#0c2130,#091421 58%,#07121e);
+  background:radial-gradient(ellipse 66vw 580px at 79% 0,#073349 0%,#051522 48%,transparent 99%),var(--bg);
+  color:var(--ink);min-height:100svh;
+  font:530 16px/1.55 LSRMain,'Segoe UI',sans-serif;letter-spacing:-.01em;
+}
+.night-page:not(.route-home,.route-pd) :is(a,button,input,textarea,select,[role=button]){scroll-margin-block:calc(var(--header) + 18px) 35px}
+.night-page:not(.route-home,.route-pd) :is(button,a,[role=button]):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.night-page:not(.route-home,.route-pd) .inner-view:before{height:530px;background:radial-gradient(ellipse 60% 85% at 22% 0,#0e678118,transparent 75%)}
+.night-page:not(.route-home,.route-pd) .inner-view>.max-w-7xl{max-width:1460px}
+.night-page:not(.route-home,.route-pd) .inner-view>.mt-20{margin-top:0}
+.night-page:not(.route-home,.route-pd) .inner-view>.mt-20 .night-card{padding:clamp(26px,4.2vw,52px)}
+.night-page:not(.route-home,.route-pd) .inner-view>.mt-20 h2{font:400 clamp(32px,3.2vw,56px)/1.08 var(--headline);text-transform:uppercase}
+.night-page:not(.route-home,.route-pd) .inner-view>.mt-20 .modern-button{border-radius:50px}
+
+/* Compact sticky navigation and a quick-access account menu. */
+.night-page:not(.route-home,.route-pd) .night-header{
+  background:linear-gradient(180deg,#03080efc,#040b13f5);border:0;backdrop-filter:none;
+}
+.night-page:not(.route-home,.route-pd) .night-header .lsr-mark{
+  position:relative;display:inline-flex;align-items:center;transform:skew(-10deg);
+  font:400 31px/1 var(--headline);letter-spacing:-.035em;
+}
+.night-page:not(.route-home,.route-pd) .lsr-mark b{font-weight:400}
+.night-page:not(.route-home,.route-pd) .lsr-mark:after{
+  content:'';position:absolute;top:calc(50% - .55em);right:-.38em;width:.22em;height:.22em;
+  background:var(--accent);transition:transform .26s;
+  clip-path:polygon(0 0,100% 0,100% 100%,68% 100%,68% 32%,0 32%);
+}
+.night-page:not(.route-home,.route-pd) .lsr-mark:is(:hover,:focus-visible):after{transform:translate(3px,-3px)}
+.night-page:not(.route-home,.route-pd) .night-header nav{gap:clamp(15px,2.2vw,44px)}
+.night-page:not(.route-home,.route-pd) .night-header nav a{
+  font-size:clamp(13px,1vw,17px);font-weight:700;letter-spacing:-.016em;white-space:nowrap;
+}
+.night-page:not(.route-home,.route-pd) .night-header nav a:after{height:1px;bottom:4px;transform-origin:right}
+.night-page:not(.route-home,.route-pd) .night-header nav a:is(:hover,:focus-visible,[aria-current=page]):after{transform:scaleX(1);transform-origin:left}
+.night-page:not(.route-home,.route-pd) .menu-toggle{
+  justify-content:center;gap:11px;min-width:0;border:1px solid #c3eaff42;border-radius:60px;
+  padding-inline:18px;min-height:44px;font:500 11px/1 var(--mono);letter-spacing:.11em;
+}
+.night-page:not(.route-home,.route-pd) .menu-toggle:is(:hover,[aria-expanded=true]){color:var(--accent);border-color:var(--accent);background:#34e3ff10}
+.night-page:not(.route-home,.route-pd) .menu-toggle svg{transition:rotate .26s}
+.night-page:not(.route-home,.route-pd) .menu-toggle[aria-expanded=true] svg{rotate:90deg}
+.night-page:not(.route-home,.route-pd) .nav-scrim{background:#01060dbb}
+.night-page:not(.route-home,.route-pd) .night-menu{
+  width:min(calc(100vw - var(--g) * 2),405px);padding:25px;overscroll-behavior:contain;
+  background:linear-gradient(150deg,#092638ee,#07121ffa 52%,#050b13 100%),url('/midnight/horizon.jpg') center/cover;
+  border:1px solid #93d2ef2a;border-radius:10px;box-shadow:0 28px 70px #0106099c;
+}
+.night-page:not(.route-home,.route-pd) .account-id{gap:14px}
+.night-page:not(.route-home,.route-pd) .account-id b{font-size:16px;font-weight:760}
+.night-page:not(.route-home,.route-pd) .account-id small{font-weight:500;color:var(--muted)}
+.night-page:not(.route-home,.route-pd) .menu-pages{gap:6px 18px}
+.night-page:not(.route-home,.route-pd) .night-menu :is(a,button){font-weight:660;min-height:39px;transition:color .22s,translate .24s}
+.night-page:not(.route-home,.route-pd) .night-menu :is(a,button):is(:hover,:focus-visible){translate:3px 0;color:var(--accent)}
+.night-page:not(.route-home,.route-pd) .night-menu a svg{color:#6c96a8;transition:transform .24s}
+.night-page:not(.route-home,.route-pd) .night-menu a:hover svg{color:currentColor;transform:translateX(3px)}
+
+/* The book keeps its own camera, leaves, typography, hit areas and page sizes. */
+.route-rules .inner-view{padding-top:19px}
+.route-rules .inner-view:after{
+  content:'';position:absolute;inset:0 0 auto;height:min(84svh,920px);z-index:-1;pointer-events:none;
+  background:linear-gradient(180deg,#04080e65 0%,#06111ac4 46%,#04080e 96%),
+    linear-gradient(90deg,#04080e94,transparent,#04080e94),url('/midnight/horizon.jpg') center 53%/cover;
+  opacity:.42;
+}
+.route-rules .rule-library{--cyan:#36e3ff}
+.route-rules .rule-heading>span{font-family:var(--mono);font-weight:500}
+.route-rules .rule-heading h1{font-family:var(--headline);font-size:clamp(40px,4vw,70px)}
+.route-rules .rule-heading h1 em{display:inline-block;transform:skew(-8deg)}
+.route-rules .rule-cover img{transition:scale .35s}
+.route-rules .rule-cover:hover img{scale:1.05}
+.route-rules .rule-controls button{border-radius:50px;background-color:#0a1724}
+.route-rules .rule-controls button:hover:enabled{background-color:#092638}
+.route-rules .rule-tip{color:#b6c6d4}
+
+/* Display headings and sections that introduce a single task. */
+.night-page:not(.route-home,.route-pd,.route-rules) .inner-view h1,
+.route-queue .inner-view>.animate-fade-in>.night-card>h2:first-child{
+  font:400 clamp(50px,5.5vw,100px)/1.08 var(--headline);
+  color:var(--ink);text-transform:uppercase;letter-spacing:-.023em;
+}
+.night-page:not(.route-home,.route-pd,.route-rules) .inner-view h1 :is(em,.text-transparent),
+.route-queue .inner-view .night-card h2 em,.form-view .night-card h2 em{
+  display:inline-block;font-style:normal;transform:skew(-8deg);
+  color:var(--accent);-webkit-text-fill-color:currentColor;padding-inline:.03em;
+}
+.night-page:not(.route-home,.route-pd,.route-rules) .inner-view p{line-height:1.6}
+.night-page:not(.route-home,.route-pd) .inner-view .night-card{
+  border-color:var(--line);box-shadow:none;background:var(--wash);backdrop-filter:none;border-radius:12px;
+}
+.night-page:not(.route-home,.route-pd) .inner-view .night-card:hover{border-color:#36e3ff57}
+.night-page:not(.route-home,.route-pd) .inner-view .modern-button{
+  min-height:45px;border-radius:50px;font-size:14px;font-weight:760;
+  transition:background-color .23s,color .23s,box-shadow .24s;
+}
+.night-page:not(.route-home,.route-pd) .inner-view .modern-button:disabled{opacity:.7}
+:is(.route-apply,.route-news) .inner-view>.max-w-7xl>.text-center:first-child{padding:12px 0 6px}
+:is(.route-apply,.route-news) .inner-view>.max-w-7xl>.text-center:first-child p{color:#bbcfde;font-size:clamp(15px,1.15vw,20px)}
+:is(.route-apply,.route-news) .inner-view>.max-w-7xl>.text-center:first-child:before{
+  content:'';display:block;margin:0 auto 18px;width:23px;height:12px;transform:skew(-26deg);
+  background:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 9px);
+}
+.route-apply .inner-view .application-grid .night-card{
+  isolation:isolate;border-width:1px;gap:8px;box-shadow:none;
+  background:radial-gradient(ellipse 95% 85% at 100% 3%,color-mix(in srgb,var(--c) 10%,transparent),transparent),var(--wash);
+}
+.route-apply .inner-view .application-grid .citizenship-card{
+  padding-block:clamp(32px,4.25vw,68px);gap:28px;border:0;
+  background:linear-gradient(90deg,#061421f5 0%,#071522de 43%,#07172478 100%),
+    linear-gradient(0deg,#04101ccd,transparent),url('/midnight/horizon.jpg') 65% 51%/cover;
+}
+.route-apply .application-grid .citizenship-card h2{font-size:clamp(25px,2.25vw,42px);letter-spacing:-.04em}
+.route-apply .application-grid .citizenship-card p{color:#c1d2de}
+.route-apply .application-grid .citizenship-label{font-weight:500}
+.route-apply .application-grid .citizenship-card .apply-btn{border-radius:60px}
+.route-apply .application-grid .department-card:before{
+  content:'';position:absolute;top:0;left:clamp(22px,2.15vw,36px);height:2px;width:45px;
+  background:var(--c);transform-origin:left;transition:transform .34s;
+}
+.route-apply .application-grid .department-card:after{
+  content:'';position:absolute;pointer-events:none;right:-12px;bottom:-23px;width:94px;height:142px;z-index:-1;
+  background:repeating-linear-gradient(90deg,var(--c) 0 17px,transparent 17px 32px);
+  transform:skew(-24deg);opacity:.065;transition:translate .42s,opacity .42s;
+}
+.route-apply .application-grid .department-card:is(:hover,:focus-within):before{transform:scaleX(2.1)}
+.route-apply .application-grid .department-card:is(:hover,:focus-within):after{translate:-9px 0;opacity:.13}
+.route-apply .application-grid .department-card p{font-size:15px;color:#b9cad9;max-width:45ch}
+.route-apply .application-grid .department-card h3{font-size:clamp(20px,1.6vw,28px);letter-spacing:-.035em}
+.route-apply .application-grid .department-card:hover h3{color:var(--c)}
+.form-view .crumb{font-size:11px;font-weight:500}
+.form-view .crumb svg{transition:transform .25s}
+.form-view .crumb:hover svg{transform:translateX(-4px)}
+.night-page .form-view .night-card>div:first-child>h2:first-child,
+.night-page .form-view .night-card>h2:first-child{font:400 clamp(34px,3.6vw,62px)/1.11 var(--headline);text-transform:uppercase}
+.night-page .form-view .night-card form label{font-weight:680;line-height:1.5;letter-spacing:-.005em}
+.night-page .form-view .night-card form :is(input,select,textarea){
+  background:#060f1a!important;border:1px solid #304558;border-radius:8px;padding:12px 14px;
+  font-size:15px;line-height:1.6;
+}
+.night-page .form-view .night-card form :is(input,select,textarea):hover{border-color:#60829f!important}
+.night-page .form-view .night-card form :is(input,select,textarea):focus{border-color:var(--accent)!important}
+.night-page .form-view .night-card form textarea{min-height:138px}
+.night-page .form-view .night-card form input[type=checkbox]{min-height:0;padding:0;accent-color:var(--accent)}
+.night-page .form-view .night-card form button[type=submit]{min-height:48px;border-radius:50px;font-weight:750}
+.route-quiz .night-card button[aria-pressed=true]{background:#0d3444;color:#e4faff;border-color:var(--accent);box-shadow:none;transform:none}
+.route-quiz .night-card button[aria-pressed=false]{background:#0b1824;border-color:#293c50}
+.route-quiz .night-card button[aria-pressed=false]:hover{background:#102639;border-color:#6ca0af}
+.route-quiz .night-card .font-mono{font-family:var(--mono);font-size:13px}
+.route-queue .inner-view>.animate-fade-in>.night-card{background:none;border:0}
+.route-queue .inner-view>.animate-fade-in>.night-card>h2:first-child{margin:14px auto 42px}
+.route-queue .inner-view>.animate-fade-in>.night-card>p{text-align:center;margin-bottom:30px}
+.route-queue .queue-grid .night-card{padding:26px 18px 20px}
+.route-queue .queue-grid .night-card h3{letter-spacing:-.025em;font-size:19px}
+.route-queue .queue-grid .night-card :is(p.text-gray-400){font-size:14px;height:auto;min-height:3.2em}
+.route-queue .queue-grid .night-card>div>svg{width:34px;height:34px;transition:transform .35s}
+.route-queue .queue-grid .night-card:not(.opacity-50):hover>div>svg{transform:perspective(420px) rotateY(22deg) translateY(-4px)}
+.route-queue .queue-grid .night-card.opacity-50{opacity:.76!important}
+.route-queue .queue-grid .night-card .modern-button{padding-inline:9px}
+.route-queue .inner-view>.night-card{max-width:740px;margin:30px auto;padding:clamp(28px,5vw,80px)}
+.route-queue .inner-view>.night-card .text-6xl{font-family:var(--headline);font-weight:400;font-size:clamp(68px,8.5vw,130px)}
+
+/* City media, broadcasts and catalogue. */
+.route-store{--cover:url('/midnight/rush.jpg')}
+.route-life-at-lsr{--cover:url('/midnight/crew.jpg')}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child{
+  padding:clamp(30px,4.6vw,80px) clamp(24px,4vw,78px);
+  background:linear-gradient(90deg,#040a13fc 1%,#061121cc 43%,#04090f19 100%),
+    linear-gradient(0deg,#03081099,transparent 68%),var(--cover) center 52%/cover;
+  border:0;border-radius:12px;isolation:isolate;
+}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child>.absolute{display:none}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child .inline-flex:first-child{
+  border:0;border-radius:0;padding:0;box-shadow:none;
+  font:500 11px/1.45 var(--mono);letter-spacing:.12em;color:var(--accent);background:none;
+}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child .relative>div.inline-flex:first-child:before{
+  content:'';display:inline-block;width:23px;height:12px;margin:0 7px 0 3px;transform:skew(-26deg);
+  background:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 9px);
+}
+.route-store .inner-view>.max-w-7xl>div:first-child .relative>.inline-flex svg{display:none}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child p{font-size:clamp(15px,1.15vw,19px);max-width:48ch;color:#d5e4ef}
+.route-store .inner-view>.max-w-7xl>div:first-child .flex-wrap{row-gap:9px}
+.route-store .inner-view>.max-w-7xl>div:first-child .flex-wrap>div{
+  padding:5px 0;font-size:13px;border:0;border-radius:0;background:none;box-shadow:none;color:#c4d8e7;
+}
+.route-store .inner-view>.max-w-7xl>div:first-child .flex-wrap>div:first-child{flex-basis:100%;color:#ffd89b}
+.route-life-at-lsr .inner-view>.max-w-7xl>div:first-child .flex-wrap>div{padding:5px 0;font-size:14px;border:0;background:none}
+.route-life-at-lsr .inner-view>.max-w-7xl>div:first-child .flex-wrap>div:last-child:not(:first-child){font-size:12px;color:#c0d5e3}
+:is(.route-store,.route-life-at-lsr) .inner-view :is(input[type=text],input[type=search]){
+  font-size:14px;min-height:46px;border-radius:50px;padding-inline:40px 18px;
+  background:#08121f!important;border-color:#a9d8ed38!important;
+}
+:is(.route-store,.route-life-at-lsr) .inner-view :is(input[type=text],input[type=search]):focus{border-color:var(--accent)!important}
+.route-store .scrollbar-none{padding:4px;gap:8px;min-width:0;scroll-padding:8px;scrollbar-width:thin;scrollbar-color:#4f819b transparent}
+.route-store .scrollbar-none button[aria-pressed]{border-radius:50px;padding:10px 17px;min-height:42px;font-size:13px;border:1px solid var(--line);box-shadow:none;transform:none}
+.route-store .scrollbar-none button[aria-pressed=false]{background:#0a1723;color:#bccdd9}
+.route-store .scrollbar-none button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#02171d}
+.route-store .scrollbar-none button[aria-pressed=false]:hover{color:var(--accent);border-color:var(--accent)}
+.route-store .grid>.group,.route-life-at-lsr .grid [role=button]{
+  background:var(--wash);border:1px solid var(--line);border-radius:10px;
+  transition:border-color .28s,translate .28s,box-shadow .28s;
+}
+.route-store .grid>.group:hover,.route-life-at-lsr .grid [role=button]:hover{
+  translate:0 -4px;box-shadow:0 15px 40px #0005;border-color:#55ddff88;
+}
+.route-store .grid>.group h3{font-size:18px;letter-spacing:-.022em}
+.route-store .grid>.group p{font-size:14px}
+.route-store .grid>.group button[aria-haspopup=dialog]{border-radius:50px;font-size:14px;min-height:44px;background:#071521;color:var(--accent)}
+.route-store .grid>.group:is(:hover,:focus-within) button[aria-haspopup=dialog]{background:var(--accent);color:var(--bg)}
+.route-life-at-lsr .inner-view button[title="Refresh live streams"]{
+  min-height:44px;background:#071723;border:1px solid #51dbf05e;color:var(--accent);border-radius:50px;font-size:13px;
+}
+.route-life-at-lsr .inner-view button[title="Refresh live streams"]:enabled:hover{color:var(--bg);background:var(--accent)}
+:is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>.text-center.relative{background:var(--wash);box-shadow:none;border-color:var(--line);padding:clamp(24px,4vw,64px)}
+.route-news .inner-view .perspective-1000{gap:clamp(16px,1.7vw,32px);margin-top:36px}
+.route-news .inner-view .perspective-1000 [role=button]{border:1px solid var(--line);border-radius:11px;transition:border-color .3s}
+.route-news .inner-view .perspective-1000 [role=button]:is(:hover,:focus-visible){border-color:#63dfffad}
+.route-news .inner-view [role=button]>div:first-child{
+  inset:0;border:0;box-shadow:none;border-radius:0;
+  background:linear-gradient(115deg,transparent 25%,#bceeff25 49%,transparent 65%);
+  translate:-105% 0;transition:translate .72s;z-index:0;
+}
+.route-news .inner-view [role=button]:is(:hover,:focus-visible)>div:first-child{translate:105% 0}
+.route-news .inner-view [role=button]>div:nth-child(2)>div{background:linear-gradient(180deg,#0001,transparent 18%,#05101ee6 67%,#050e18)}
+.route-news .inner-view [role=button] .absolute.bottom-0{padding:clamp(22px,2.3vw,38px)}
+.route-news .inner-view [role=button] .absolute.bottom-0 span.uppercase{
+  font:500 11px var(--mono);color:var(--accent);background:none;border:0;padding:0 6px 0 0;
+}
+.route-news .inner-view [role=button] h3{font-size:clamp(24px,2vw,37px);line-height:1.15;letter-spacing:-.037em}
+.route-news .inner-view [role=button] .absolute.bottom-0>div:last-child{font-weight:700}
+.route-news .inner-view [role=button] .absolute.bottom-0>div:last-child span{font-size:22px;font-weight:400}
+
+/* Reviews keep information dense, with stable controls as rows change. */
+.night-page .inner-view.staff-view aside{background:linear-gradient(150deg,#0c2031,#08131e 68%);border:1px solid var(--line);backdrop-filter:none}
+.night-page .staff-view aside h2{font:400 clamp(24px,2vw,34px)/1.08 var(--headline);text-transform:uppercase;letter-spacing:-.01em}
+.night-page .staff-view aside nav button{font-size:14px;font-weight:680;border-radius:6px;color:#b4c8d8}
+.night-page .staff-view aside nav button:is(:hover,:focus-visible){color:#e6f8ff;background:#122839}
+.night-page .staff-view aside nav button.text-cyan-300{color:var(--accent);background:linear-gradient(90deg,#1cc7ed26,#1cc7ed05);box-shadow:inset 2px 0 var(--accent)}
+.night-page .staff-view aside svg{flex:none}
+.night-page .staff-view aside p{overflow-wrap:anywhere}
+.night-page .staff-view main{min-width:0;padding-top:6px}
+.night-page .staff-view h2.text-3xl{font-size:clamp(25px,2.35vw,42px);font-weight:770;letter-spacing:-.04em}
+.night-page .staff-view h3.text-xl{letter-spacing:-.026em}
+.night-page .staff-view table th{font:500 11px/1.42 var(--mono);letter-spacing:.07em;background:#0a1624;color:#a8c7db}
+.night-page .staff-view table td{font-size:14px;border-color:var(--line)}
+.night-page .staff-view tbody tr{transition:background-color .2s}
+.night-page .staff-view tbody tr:hover{background-color:#22d9fe0d}
+.night-page .staff-view .overflow-x-auto{scrollbar-color:#4888a0 transparent;overscroll-behavior-inline:contain}
+.night-page .staff-view .overflow-x-auto button:is(:hover,:focus-visible){border-color:var(--accent)}
+.night-page .staff-view .mb-6.overflow-x-auto>button{border-radius:50px;min-height:43px;font-weight:700}
+.night-page .staff-view :is(select,input,textarea){min-width:0;max-width:100%}
+.night-page .staff-view button:disabled{cursor:not-allowed}
+.night-page .inner-view :is(.overflow-x-auto,.overflow-y-auto){scrollbar-width:thin;scrollbar-color:#38849a transparent}
+
+/* DialogPortal mounts dialogs on body, outside the page element. */
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open]{
+  --accent:#36e3ff;
+  font:550 15px/1.56 LSRMain,'Segoe UI',sans-serif;
+}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open]>.fixed{background:#01060dd9}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open]>.fixed>.bg-gray-900{
+  background:radial-gradient(ellipse 105% 45% at 94% 0,#0c2a3d,transparent),#07131f;
+  border:1px solid #8eddef30;border-radius:14px;box-shadow:0 22px 64px #0007;
+  scrollbar-width:thin;scrollbar-color:#44839c transparent;
+}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open]>.fixed>.bg-gray-900>div:first-child:has(>h2){background:none;border-color:#b3d9ee22}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open] h2{font-weight:770;letter-spacing:-.03em;color:#edf8ff}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open] button[aria-label="Close dialog"]{border-radius:50%;color:#cfeaff;height:42px;width:42px;display:grid;place-items:center;flex-shrink:0}
+body:has(.night-page:not(.route-home,.route-pd)) dialog[open] button[aria-label="Close dialog"]:hover{background:#164057;color:var(--accent)}
+
+/* The shared footer fades into the same city lighting. */
+.night-page:not(.route-home,.route-pd)>footer{
+  border:0;background:radial-gradient(ellipse 48% 130% at 14% 80%,#062233ba,transparent),linear-gradient(0deg,#05111d,transparent);
+}
+.night-page:not(.route-home,.route-pd)>footer>.absolute{display:none}
+.night-page:not(.route-home,.route-pd)>footer>div:last-child{
+  max-width:1740px;margin-inline:auto;padding:clamp(36px,5vw,80px) var(--g) 14px;
+}
+.night-page:not(.route-home,.route-pd)>footer .w-11:has(>img){
+  height:55px;width:55px;border:0;background:transparent;box-shadow:none;overflow:visible;padding:0;
+}
+.night-page:not(.route-home,.route-pd)>footer .w-11 img{border-radius:0;object-fit:contain;transition:transform .35s}
+.night-page:not(.route-home,.route-pd)>footer .w-11:hover img{transform:perspective(320px) rotateY(-22deg)}
+.night-page:not(.route-home,.route-pd)>footer .tracking-tight{
+  font:400 27px/1 var(--headline);text-transform:uppercase;letter-spacing:-.025em;transform:skew(-9deg);
+}
+.night-page:not(.route-home,.route-pd)>footer :is(h4,.font-mono){
+  font:500 11px/1.55 var(--mono);text-transform:uppercase;color:var(--accent);letter-spacing:.12em;
+}
+.night-page:not(.route-home,.route-pd)>footer .font-mono{font-size:10px}
+.night-page:not(.route-home,.route-pd)>footer p{font-size:14px;max-width:46ch;color:#a8bccf}
+.night-page:not(.route-home,.route-pd)>footer :is(button,a){font-weight:640;color:#c0d2df;transition:color .24s,translate .24s}
+.night-page:not(.route-home,.route-pd)>footer :is(button,a):is(:hover,:focus-visible){color:var(--accent);translate:3px 0}
+.night-page:not(.route-home,.route-pd)>footer .mt-16{border-color:#a5cbdf17;padding-top:22px}
+.night-page:not(.route-home,.route-pd)>footer .mt-16 p{font-size:12px;color:#8ca5b9}
+.night-page:not(.route-home,.route-pd) .back-top{padding:12px 0 28px;color:#aac5d3;font-weight:500}
+.night-page:not(.route-home,.route-pd) .back-top svg{transition:transform .22s}
+.night-page:not(.route-home,.route-pd) .back-top button:hover svg{transform:translateY(-3px)}
+
+@media (prefers-reduced-motion:no-preference){
+  .night-page:not(.route-home,.route-pd) .night-header .night-menu :is(.account-id,.menu-pages,.extra-links,.menu-settings){
+    animation:lsr-page-arrival .35s cubic-bezier(.2,.7,.2,1) backwards;
+  }
+  .night-page:not(.route-home,.route-pd) .night-header .menu-pages{animation-delay:40ms}
+  .night-page:not(.route-home,.route-pd) .night-header .extra-links{animation-delay:75ms}
+  .night-page:not(.route-home,.route-pd) .night-header .menu-settings{animation-delay:100ms}
+  .night-page:not(.route-home,.route-pd,.route-rules) .inner-view h1,
+  .route-rules .rule-heading,.route-queue .inner-view>.animate-fade-in>.night-card>h2:first-child{
+    animation:lsr-page-arrival .5s cubic-bezier(.2,.8,.24,1) backwards;
+  }
+  .route-store .grid>.group,.route-life-at-lsr .grid [role=button]{
+    animation:lsr-page-arrival .43s cubic-bezier(.15,.75,.3,1) backwards;
+  }
+  :is(.route-store,.route-life-at-lsr) .grid>.group:nth-child(4n+2){animation-delay:45ms}
+  :is(.route-store,.route-life-at-lsr) .grid>.group:nth-child(4n+3){animation-delay:90ms}
+  :is(.route-store,.route-life-at-lsr) .grid>.group:nth-child(4n+4){animation-delay:135ms}
+  @supports (animation-timeline:view()){
+    .night-page:not(.route-home,.route-pd)>footer .grid>div{
+      animation:lsr-page-arrival both linear;
+      animation-timeline:view();
+      animation-range:entry 0% entry 38%;
+    }
+  }
+}
+@keyframes lsr-page-arrival{
+  from{opacity:.08;transform:perspective(900px) translate3d(0,22px,-42px) rotateX(-13deg)}
+}
+@media(max-width:1150px){
+  .night-page:not(.route-home,.route-pd){--g:4vw}
+  .night-page:not(.route-home,.route-pd) .night-header .lsr-mark{font-size:26px}
+  .night-page:not(.route-home,.route-pd) .night-header nav{gap:16px}
+  .night-page:not(.route-home,.route-pd) .menu-toggle{padding-inline:13px}
+  .route-store .scrollbar-none button[aria-pressed]{padding-inline:12px}
+  .route-queue .queue-grid .night-card{padding:22px 12px 14px}
+}
+@media(max-width:960px){
+  .night-page:not(.route-home,.route-pd) .night-header nav{gap:23px}
+  .night-page .staff-view aside nav button{padding-inline:10px;font-size:13px}
+  .route-apply .inner-view .application-grid .citizenship-card{gap:20px}
+  .route-apply .inner-view .application-grid .department-card p{max-width:65ch}
+  .route-queue .queue-grid .night-card .modern-button{font-size:13px}
+}
+@media(max-width:760px){
+  .night-page:not(.route-home,.route-pd){--header:106px;--g:5vw;font-size:15px}
+  .night-page:not(.route-home,.route-pd) .night-header{padding:12px var(--g) 7px;gap:2px}
+  .night-page:not(.route-home,.route-pd) .night-header nav{gap:6px}
+  .night-page:not(.route-home,.route-pd) .night-header nav a{font-size:clamp(11px,3.05vw,14px);padding-inline:0;min-height:41px}
+  .night-page:not(.route-home,.route-pd) .menu-toggle{font-size:10px;gap:9px;padding-inline:14px;min-height:40px}
+  .night-page:not(.route-home,.route-pd) .night-menu{padding:18px}
+  .night-page:not(.route-home,.route-pd) .night-menu :is(a,button){font-size:13px;min-height:42px}
+  .night-page:not(.route-home,.route-pd) .menu-pages{gap:3px 14px}
+  .night-page:not(.route-home,.route-pd) .inner-view{padding-inline:var(--g)}
+  .night-page:not(.route-home,.route-pd,.route-rules) .inner-view h1,
+  .route-queue .inner-view>.animate-fade-in>.night-card>h2:first-child{font-size:clamp(36px,9.1vw,63px);line-height:1.12}
+  .route-rules .inner-view{padding-top:9px}
+  .route-rules .rule-heading h1{font-size:clamp(36px,10vw,54px)}
+  .route-rules .rule-heading>span{font-size:10px}
+  .route-rules .rule-heading{margin-bottom:20px}
+  .night-page .staff-view :is(aside,main,nav){max-width:100%}
+  .night-page .staff-view aside nav button{font-size:13px;padding:7px}
+  .night-page .staff-view main{padding-top:23px}
+  .night-page .staff-view .mb-6.overflow-x-auto>button{font-size:13px}
+  .night-page .staff-view .mb-6.overflow-x-auto{scroll-padding-inline:8px;padding-block:5px}
+  .route-store .scrollbar-none{padding-block:8px}
+  .route-store .scrollbar-none button[aria-pressed]{font-size:12px;padding:8px 12px}
+  :is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child{
+    padding:27px 21px;
+    background:linear-gradient(85deg,#04111eeb,#030c179e),linear-gradient(0deg,#06121cd6,transparent 78%),var(--cover) center/cover;
+  }
+  :is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child p{font-size:14px}
+  :is(.route-store,.route-life-at-lsr) .inner-view>.max-w-7xl>div:first-child .inline-flex:first-child{font-size:10px;letter-spacing:.085em}
+  :is(.route-store,.route-life-at-lsr) .inner-view :is(input[type=text],input[type=search]),.night-page .form-view .night-card form :is(input,textarea,select){font-size:16px}
+  .route-apply .inner-view .application-grid .citizenship-card{padding-block:25px}
+  .route-apply .inner-view .application-grid .citizenship-card h2{font-size:24px}
+  .route-apply .application-grid .department-card{gap:4px}
+  .route-queue .inner-view>.animate-fade-in>.night-card>h2:first-child{margin:8px auto 22px}
+  .route-queue .queue-grid .night-card{padding:19px}
+  .route-queue .queue-grid .night-card :is(p.text-gray-400){min-height:0}
+  .route-queue .queue-grid .night-card .modern-button{margin-top:18px}
+  .route-news .inner-view .perspective-1000{margin-top:25px}
+  .night-page:not(.route-home,.route-pd)>footer>div:last-child{padding-block:25px 12px}
+  .night-page:not(.route-home,.route-pd)>footer .grid{gap:30px}
+  .night-page:not(.route-home,.route-pd)>footer .grid>.grid{gap:20px}
+  .night-page:not(.route-home,.route-pd)>footer .space-y-4>:not([hidden])~:not([hidden]){margin-top:8px}
+  .night-page:not(.route-home,.route-pd)>footer .grid .flex-col :is(button,a){min-height:34px;font-size:13px}
+  .night-page:not(.route-home,.route-pd)>footer .mt-16{gap:6px;text-align:center}
+}
+@media(max-width:430px){
+  .night-page:not(.route-home,.route-pd) .night-header .lsr-mark{font-size:24px}
+  .night-page:not(.route-home,.route-pd) .night-menu .account-id{margin-bottom:11px}
+  .night-page:not(.route-home,.route-pd) .menu-pages{gap:3px 10px}
+  .night-page:not(.route-home,.route-pd) .night-menu .menu-pages a{font-size:12px}
+  .night-page .form-view .night-card{padding:19px}
+  .night-page .form-view .night-card form :is(input,textarea,select){padding:11px}
+  .night-page .form-view .night-card>div:first-child>h2:first-child{font-size:32px}
+  .route-quiz .night-card>div:first-child{gap:8px}
+  .route-quiz .night-card>div:first-child h2{font-size:18px}
+  .route-quiz .night-card>div:first-child .font-mono{font-size:12px;white-space:nowrap}
+  .route-store .inner-view>.max-w-7xl>div:first-child .flex-wrap>div{font-size:12px}
+  .night-page:not(.route-home,.route-pd)>footer .grid>.grid{gap:12px}
+  .night-page:not(.route-home,.route-pd)>footer .grid .flex-col :is(button,a){font-size:12px}
+}

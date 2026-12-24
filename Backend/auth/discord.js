@@ -23,6 +23,8 @@ function permissions(profile, roles, member) {
         isStaff: has('STAFF_ROLE_ID', '1330603132094386238'),
         isAdmin: has('LSR_ADMIN_ROLE_ID', '1323071939476066344'),
         isPDLead: has('PD_HIGH_COMMAND_ROLE_ID', '1333342119569522729'),
+        // A site administrator without this guild role cannot access police records.
+        isPDManagement: member && roles.includes(process.env.PD_HIGH_COMMAND_ROLE_ID?.trim() || '1333342119569522729'),
         isEMSLead: has('EMS_HIGH_COMMAND_ROLE_ID', '1415224352986759231'),
     };
 }

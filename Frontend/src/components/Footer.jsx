@@ -17,7 +17,7 @@ const Footer = ({ setPage }) => {
                     <div className="md:col-span-5 lg:col-span-4 space-y-6">
                         <div className="flex items-center gap-3">
                             <div className="w-11 h-11 rounded-full bg-[#08101d] border border-cyan-500/40 flex items-center justify-center overflow-hidden shadow-md shadow-cyan-500/20 p-0.5">
-                                <img src="/dragon_logo.png" alt="LSReborn Official Logo" className="w-full h-full object-cover rounded-full" />
+                                <img src="/wolf.png" alt="LSReborn Official Logo" className="w-full h-full object-cover rounded-full" />
                             </div>
                             <div>
                                 <span className="text-xl font-bold text-white tracking-tight block">LSReborn</span>

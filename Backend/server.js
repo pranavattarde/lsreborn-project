@@ -14,7 +14,7 @@ const routers = {
     management: require('./routes/management'), queue: require('./routes/queue'),
     status: require('./routes/status'), applications: require('./routes/applications'),
     catalog: require('./routes/catalog'), streams: require('./routes/streams'),
-    analysis: require('./routes/ApplicationAnalysisController')
+    analysis: require('./routes/ApplicationAnalysisController'), pd: require('./routes/pd')
 };
 const app = express();
 const origins = getAllowedOrigins();
@@ -80,7 +80,7 @@ function unavailable(res) {
     });
 }
 for (const [name, router] of Object.entries(routers)) {
-    if (['forms', 'applications', 'management', 'queue', 'catalog'].includes(name)) {
+    if (['forms', 'applications', 'management', 'queue', 'catalog', 'pd'].includes(name)) {
         app.use('/api/' + name, (req, res, next) => initialized ? next() : unavailable(res));
     }
     app.use('/api/' + name, router);

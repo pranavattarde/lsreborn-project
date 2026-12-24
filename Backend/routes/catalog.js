@@ -83,7 +83,7 @@ router.post('/upload', isAuthenticated, adminOnly, async (req, res) => {
 
 router.get('/', async (req, res) => {
     const [rows] = await db.query('SELECT id, name, description, price_coins, currency, image_url, category FROM catalog_items ORDER BY id DESC');
-    res.json(rows.map(row => validImageUrl(row.image_url) ? row : { ...row, image_url: '/dragon_logo.png' }));
+    res.json(rows.map(row => validImageUrl(row.image_url) ? row : { ...row, image_url: '/wolf.png' }));
 });
 
 function parseItem(body) {
