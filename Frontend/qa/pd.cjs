@@ -63,7 +63,16 @@ const fs=require('node:fs')
     return json(f.includes('/mdt')?record:{message:'Saved successfully'})
    }
    if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
-   if(reader&&f==='/api/pd/mdt')return json({mode:writable?'department-edit':'department-read',configured:true,writable,modules:catalog(['General'])})
+   if(reader&&f==='/api/pd/mdt'){
+    const modules=catalog(['General'])
+    if(access?.tier==='officer'&&access.grade===2){
+     for(const m of modules){
+      if(m.key!=='reports')delete m.createFields
+      delete m.editFields
+     }
+    }
+    return json({mode:writable?'department-edit':'department-read',configured:true,writable,modules})
+   }
    if(f==='/api/pd/game-roster')return feedDown?json({message:'Roster unavailable'},503):
       json({positions,characters,writable,jobSync,updatedAt:new Date().toISOString()})
    if(reader&&f==='/api/pd/state')return json({
@@ -251,6 +260,11 @@ const fs=require('node:fs')
   await p.getByText('MDT access unavailable').waitFor()
   await tab('roster');await rows.first().waitFor();mdtDenied=false
   assert.equal(requests.some(f=>['/api/pd/state','/api/pd/records','/api/pd/operations'].includes(f)),false)
+  await loadTier('officer',2,'#mdt')
+  await btn('New record');await form.waitFor();await btn('Cancel')
+  await click('.pd-results button');await p.waitForSelector('.pd-details');await noButton('Edit record')
+  await btn('Close');await tab('roster');await rows.first().waitFor()
+  assert.equal(await rows.getByRole('button').count(),0)
   console.log('Officer direct-link, read-only roster, MDT and missing character checks passed.')
   positions[0].canEdit=true;positions[2].canEdit=false
   await loadTier('hr',8,'#operations')

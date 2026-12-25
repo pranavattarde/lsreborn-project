@@ -25,7 +25,10 @@ export default function MDT() {
   const { data, error, loading, refresh } = useResource('/mdt');
   const [current, setCurrent] = useState('');
   const { visit, workspace, access } = useContext(PDContext);
-  const writable = access.canManage && data?.writable === true;
+  // FiveM grants actions per module. An officer may file a report while
+  // having no personnel or roster write permission.
+  const writable = data?.writable === true && (access.canManage ||
+    (workspace === 'live' && Number.isInteger(access.grade)));
   const active = data?.modules.find(m => m.key === current) || data?.modules[0];
   const local = data?.mode === 'website';
   if (data && local !== (workspace !== 'live')) return <p role="alert" className="pd-warning">
