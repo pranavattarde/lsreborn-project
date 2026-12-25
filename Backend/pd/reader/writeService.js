@@ -4,6 +4,7 @@ const store = require('../mdt/store');
 const { verifier } = require('../channel');
 const { writeMdt } = require('./mdtWriter');
 const { applyEvent, editSlot } = require('./rosterWriter');
+const jobs=require('./jobSync');
 
 async function transaction(pool, work) {
     const conn = await pool.getConnection();
@@ -38,7 +39,7 @@ async function write(conn, op, input) {
     const signature=createHash('sha256').update(JSON.stringify(input)).digest('hex');
     // Serialize manual and interview-driven changes and remember successful
     // operations in the same transaction as the actual FiveM row updates.
-    const before = await store.query(conn,'SELECT id,callsign,badge FROM lsr_pd_roster_officers ORDER BY id FOR UPDATE');
+    const before = await store.query(conn,'SELECT id,callsign,badge,officer_name AS icName FROM lsr_pd_roster_officers ORDER BY id FOR UPDATE');
     if (event) {
         const [existing]=await store.query(conn,'SELECT signature FROM lsr_pd_web_changes WHERE operation_id=? FOR UPDATE',[id]);
         if (existing) {
@@ -50,6 +51,20 @@ async function write(conn, op, input) {
     const slot=event ? before.find(r=>r.callsign===input.callsign) : before.find(r=>Number(r.id)===input.slotId);
     if (!slot) throw store.missing();
     if (event && input.action==='appoint' && !input.rehire && past.includes(input.badge)) throw store.conflict();
+    if(jobs.enabled()){
+        const writer=require('./jobWriter');
+        if(event)await writer.apply(conn,input);
+        else{
+            const {citizenId,...body}=input.body;
+            input={...input,body};
+            const [linked]=await store.query(conn,'SELECT citizenid FROM lsr_pd_job_links WHERE callsign=?',[slot.callsign]);
+            if(linked)input.managed=true;
+            if(!slot.icName && !slot.badge && (body.icName||body.badge)){
+                const target=require('../structure.json').find(s=>s.callsign===slot.callsign);
+                await writer.apply(conn,{...target,action:'assign',citizenId,icName:body.icName,badge:Number(body.badge)});
+            }
+        }
+    }
     const result=event ? await applyEvent(conn,input) :
         await editSlot(conn,{...input,reservedBadges:[...input.reservedBadges,...past]});
     const badge=Number(event ? input.badge : input.body.badge || slot.badge);
@@ -66,9 +81,18 @@ function handler({ pool, key, read, roster, mdt }) {
         if(!request) return res.status(401).json({message:'Invalid request.'});
         const {op,payload}=request;
         if(op==='detail') return res.json(await read(pool,conn=>mdt(conn,payload.key,payload.id,{})));
-        if(op==='roster') return res.json(await read(pool,async conn=>({
-            ...await roster(conn,true),reservedBadges:await history(conn)
-        })));
+        if(op==='checkJob' && jobs.enabled())return res.json(await read(pool,async conn=>{
+            await require('./jobWriter').plan(conn,payload);
+            return {ok:true};
+        }));
+        if(op==='syncJobs' && jobs.enabled()){
+            if(!Array.isArray(payload.signs)||!Array.isArray(payload.badges)||!Array.isArray(payload.pending))throw store.invalid('Missing roster exclusions.');
+            return res.json(await transaction(pool,conn=>jobs.importVerified(conn,roster,payload)));
+        }
+        if(op==='roster') return res.json(await read(pool,async conn=>{
+            const data={...await roster(conn,true),reservedBadges:await history(conn)};
+            return jobs.enabled()?jobs.decorate(conn,data):data;
+        }));
         const result=await transaction(pool,conn=>write(conn,op,payload));
         res.json(result);
     };

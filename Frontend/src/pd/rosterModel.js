@@ -7,7 +7,8 @@ const departments = {
 export const departmentName = key => departments[key] || key;
 export const slotKey = slot => slot.department + '-' + slot.row;
 export const unique = (rows, key) => [...new Set(rows.map(row => row[key]).filter(Boolean))];
-export const canLink = slot => slot.linkable !== false && slot.state === 'reserved' && !!slot.callsign && !!slot.officer?.icName && !!slot.officer.badge && !slot.officer.citizenId;
+export const canLink = slot => slot.linkable !== false && slot.state === 'reserved' && !!slot.callsign && !!slot.officer?.icName && !!slot.officer.badge &&
+  (!slot.officer.citizenId || (slot.linkable === true && !slot.officer.discordId));
 // A department appointment is complete even before the game bridge is enabled.
 export const canManage = slot => slot.state === 'occupied' && !!slot.officer?.discordId;
 export const needsGameLink = (slot, game) => game && canManage(slot) && !slot.officer.citizenId;

@@ -49,7 +49,7 @@ export function CitizenId({ value, update }) {
   </label>;
 }
 
-function Confirmation({ websiteOnly, game, native, action, person, slot, values }) {
+function Confirmation({ websiteOnly, game, native, jobSync, action, person, slot, values }) {
   const { gameReader } = useContext(PDContext);
   const assigning = action === 'appoint' || action === 'transfer';
   return <div className="pd-summary">
@@ -59,15 +59,17 @@ function Confirmation({ websiteOnly, game, native, action, person, slot, values 
       <div><dt>Discord ID</dt><dd>{action === 'link' ? values.discordId : person.discordId}</dd></div>
       {slot && <div><dt>Current assignment</dt><dd>{slot.department} · {slot.rank} · {slot.callsign}</dd></div>}
       {assigning && <div><dt>New assignment</dt><dd>{values.department} · {values.rank} · {values.callsign}</dd></div>}
-      {game && ['link', 'appoint'].includes(action) && <div><dt>FiveM citizen ID</dt><dd>{values.citizenId}</dd></div>}
+      {(game || jobSync) && action !== 'decline' && (values.citizenId || person.citizenId) &&
+        <div><dt>FiveM citizen ID</dt><dd>{values.citizenId || person.citizenId}</dd></div>}
       {action === 'appoint' && <div><dt>Roster sex</dt><dd>{values.sex}</dd></div>}
       {action === 'strike' && <div><dt>Total strikes</dt><dd>{person.strikes} → {Number(person.strikes) + values.amount}</dd></div>}
       {values.reason && <div><dt>Reason</dt><dd>{values.reason}</dd></div>}
     </dl>
     {action === 'fire' && <p className="pd-warning">This will release the rank and callsign. Badge #{person.badge} stays with this officer.</p>}
     {action === 'appoint' && <p>The server will assign a permanent badge or reuse this officer’s existing badge.</p>}
-    {native && ['appoint', 'transfer', 'fire'].includes(action) &&
-      <p>This updates the FiveM roster. Character jobs stay unchanged.</p>}
+    {native && ['appoint', 'transfer', 'fire'].includes(action) && (jobSync
+      ? <p>This updates the FiveM roster and the character’s saved job. Online players need the server hook for immediate changes. Otherwise, reload the character.</p>
+      : <p>This updates the FiveM roster. Character jobs stay unchanged.</p>)}
     {websiteOnly ? <p>Only website records will change. Check Operations for message previews.</p> :
       ['appoint', 'fire', 'decline'].includes(action) && <p>
         {native && action === 'appoint'
@@ -80,7 +82,7 @@ function Confirmation({ websiteOnly, game, native, action, person, slot, values 
   </div>;
 }
 
-export default function Personnel({ waiting, websiteOnly, game, native, application, slot, slots, close, success, reload, sop }) {
+export default function Personnel({ waiting, websiteOnly, game, native, jobSync, application, slot, slots, close, success, reload, sop }) {
   const { actorId, gameReader } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
@@ -101,7 +103,7 @@ export default function Personnel({ waiting, websiteOnly, game, native, applicat
     const { department, rank, callsign, sex, citizenId, discordId, amount } = values;
     const reason = values.reason.trim();
     const assignment = { department, rank, callsign };
-    const character = game ? { citizenId } : {};
+    const character = game || jobSync ? { citizenId: linking && jobSync && person.citizenId ? person.citizenId : citizenId } : {};
     if (application) {
       const payload = action === 'appoint' ? { outcome: action, ...assignment, ...character, sex } : { outcome: action, reason };
       return submit('/interviews/' + encodeURIComponent(application.id), payload, success);
@@ -121,7 +123,7 @@ export default function Personnel({ waiting, websiteOnly, game, native, applicat
   return <Drawer eyebrow={application ? 'Interview result' : linking ? 'Account link' : 'Officer record'}
     title={person.icName} onClose={close} pending={pending}>
     {review ? <>
-      <Confirmation websiteOnly={websiteOnly} game={game} native={native} action={action} person={person} slot={slot} values={values} />
+      <Confirmation websiteOnly={websiteOnly} game={game} native={native} jobSync={jobSync} action={action} person={person} slot={slot} values={values} />
       <Problem error={error} write retry={conflict ? reload : undefined} action="Reload records" />
       <div className="pd-actions">
         <button type="button" className={['decline', 'fire'].includes(action) ? 'pd-danger' : 'pd-btn'}
@@ -151,7 +153,10 @@ export default function Personnel({ waiting, websiteOnly, game, native, applicat
         ? 'Appointments are paused until the FiveM write connection is restored.'
         : 'Appointments require a current FiveM roster. Retry after the game server connects.'}</p>}
       {assigning && <Assignment slots={slots} values={values} update={update} />}
-      {game && (linking || action === 'appoint') && <CitizenId value={values.citizenId} update={update} />}
+      {(game || jobSync) && (linking || action === 'appoint') && (linking && jobSync && person.citizenId
+        ? <p className="pd-caption">FiveM citizen ID · {person.citizenId}</p>
+        : <><CitizenId value={values.citizenId} update={update} />
+          <small>Confirm the character ID with the officer. A single Discord account can have several characters.</small></>)}
       {action === 'appoint' && <label>Roster sex
         <select required value={values.sex} onChange={e => update({ sex: e.target.value })}>
           <option value="">Choose sex</option><option value="M">M</option><option value="F">F</option>

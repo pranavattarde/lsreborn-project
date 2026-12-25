@@ -152,7 +152,8 @@ async function createTestInterview(actorId,{icName,discordId,interviewAt}){
 }
 
 // One lock per workspace serializes assignments and dependent operations.
-// No Discord, Sheets or game network requests occur inside this transaction.
+// External mutations run after commit. A bounded read validates the exact
+// character and assignment before an interview can be recorded.
 async function locked(work){
     return transaction(async conn=>{
         const sql=scoped(conn);
@@ -192,10 +193,12 @@ async function change(ctx,{ actorId, applicationId, action, subject, body, snaps
         const id=application?.discord_id||body.discordId;
         body={...body,citizenId:officers.find(o=>o.discordId===id)?.citizenId||body.citizenId||'WEB_'+id};
     }
-    const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge,gameEnabled,websiteOnly});
+    const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge,gameEnabled:gameEnabled || Boolean(snapshot?.jobSync),websiteOnly});
     if (pushSlot) {
         event.rehire=officers.some(o=>o.discordId===event.discordId && o.badge===event.badge) || action==='link';
         game.check(event,snapshot);
+        if(snapshot.jobSync)requireThat((await game.invoke('checkJob',game.jobEvent(event))).ok,
+            'The saved FiveM job could not be verified.',503);
     }
     if(action==='assign')event.action='link';
     if(application && !websiteOnly){

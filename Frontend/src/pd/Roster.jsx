@@ -133,7 +133,8 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
 
 export default function Roster() {
   const { visit, gameReader } = useContext(PDContext);
-  const [source, setSource] = useState('positions');
+  const [source, setSource] = useState(() => gameReader && new URLSearchParams(window.location.hash.split('?')[1]).get('source') === 'characters'
+    ? 'characters' : 'positions');
   const live = gameReader && source !== 'website';
   const { data, loading, error, refresh } = useResource(live ? '/game-roster' : '/state');
   const [selected, select] = useState(null);
@@ -152,6 +153,7 @@ export default function Roster() {
     </div>
     {gameReader && <RosterSources source={source} data={live ? data : null} onChange={next => {
       setMessage('');
+      window.history.replaceState({}, '', next === 'characters' ? '#roster?source=characters' : '#roster');
       setSource(next);
     }} />}
     {loading && <Status label={live ? 'Loading FiveM records' : 'Loading the roster'} />}

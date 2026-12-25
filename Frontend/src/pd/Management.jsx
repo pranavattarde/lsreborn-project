@@ -109,7 +109,8 @@ function Officers({ slots, ready, game, choose, native }) {
             <button type="button" disabled={!enabled} onClick={() => choose({ position: slotKey(slot) })}>
               <div>
                 <strong>{slot.officer.icName}</strong>
-                <small>{slot.department} · {slot.rank} · {slot.callsign || 'No callsign'} {slot.officer.badge && '· Badge #' + slot.officer.badge}</small>
+                <small>{slot.department} · {slot.rank} · {slot.callsign || 'No callsign'} {slot.officer.badge && '· Badge #' + slot.officer.badge}
+                  {slot.officer.citizenId && ' · ID ' + slot.officer.citizenId}</small>
               </div>
               <span className="pd-strikes" data-level={slot.officer.strikes}>{slot.officer.strikes}/3 strikes</span>
               <span className="pd-link">{label}
@@ -156,7 +157,7 @@ function Activity({ history, success }) {
 }
 
 export default function Management() {
-  const { actorId } = useContext(PDContext);
+  const { actorId, visit, gameReader } = useContext(PDContext);
   const { data, loading, error, refresh } = useResource('/state');
   const [creating, setCreating] = useState(false);
   const [selected, choose] = useState(historyTarget);
@@ -196,6 +197,13 @@ export default function Management() {
     <Problem error={error} retry={refresh} />
     {data && <>
       <Connections sync={data.sync} />
+      {gameReader && data.sync.jobSync && Number.isInteger(data.sync.reviewCount) && <div className="pd-toolbar pd-job-review">
+        <p>{data.sync.reviewCount === 0 ? 'No character conflicts' :
+          data.sync.reviewCount + (data.sync.reviewCount === 1 ? ' police character needs review' : ' police characters need review')}</p>
+        <button className="pd-link" type="button" onClick={() => visit('roster?source=characters' + (data.sync.reviewCount ? '&review=1' : ''))}>
+          {data.sync.reviewCount ? 'Review police characters' : 'View police characters'} <ChevronRight size={16} />
+        </button>
+      </div>}
       <div className="pd-departments">
         {['Interviews', 'Officers', 'Activity'].map(name =>
           <button type="button" key={name} aria-pressed={tab === name}
@@ -215,7 +223,7 @@ export default function Management() {
       {selected && !found && <p role="alert" className="pd-warning">The selected record is no longer available for action.</p>}
       {(ready || (native && application)) && found && (!slot || !waiting) && (slot && needsGameLink(slot, game)
         ? <EditOfficer slot={slot} data={data} close={close} success={success} />
-        : <Personnel waiting={waiting} websiteOnly={data.websiteOnly} game={game} native={native} application={application} slot={slot} slots={data.slots} sop={data.sop}
+        : <Personnel waiting={waiting} websiteOnly={data.websiteOnly} game={game} native={native} jobSync={data.sync.jobSync} application={application} slot={slot} slots={data.slots} sop={data.sop}
             success={success} close={close} reload={reload} />)}
     </>}
   </>;

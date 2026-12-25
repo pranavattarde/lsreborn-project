@@ -218,6 +218,13 @@
 .pd-connections [data-ready=true] svg{color:#82ecc3}
 .pd-connections small{font-size:12px;font-weight:500;color:var(--soft)}
 .pd-connections p{font-size:14px;margin-top:8px;color:#ffd8a4}
+.pd-job-review{flex-wrap:wrap;padding:12px 16px;border-left:2px solid var(--cyan);background:#22c4ec0c;font-size:14px}
+.pd-roster-summary .pd-job-counts{margin:0}
+.pd-table [data-state=matched] .pd-state{color:#90e7c2}
+.pd-table [data-state=review] .pd-state{color:#ffcb90}
+.pd-table .pd-citizen-code{font:500 12px/1.5 var(--mono);overflow-wrap:anywhere}
+.pd-table .pd-job-status small{line-height:1.5;max-width:40ch;overflow-wrap:anywhere}
+.pd-table :is(.pd-job-status,td:nth-child(2))>div{min-width:0;overflow-wrap:anywhere}
 .pd-departments{gap:10px;flex-wrap:wrap;margin-bottom:26px}
 .pd-departments button{font-size:14px;justify-content:center;padding:8px 18px;gap:10px;border-radius:50px;min-height:42px;color:var(--soft);border:1px solid var(--line)}
 .pd-departments button span{font:500 12px var(--mono)}

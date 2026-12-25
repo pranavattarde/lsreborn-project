@@ -21,6 +21,7 @@ const mdt = !gameMode ? require('../pd/mdt/website').createWebsiteMdt()
 
 const router = express.Router();
 let initializing;
+let jobTimer;
 const worker = delivery.worker();
 async function initialize() {
     if (!initializing) {
@@ -28,6 +29,7 @@ async function initialize() {
             await operations.initialize();
             await delivery.loadPairing();
             if(viaRelay)await gameRoster.initialize();
+            if(native)await require('../pd/inbound').initialize();
             await mdt.initialize?.();
             if (!websiteOnly) {
                 await government.initialize();
@@ -35,6 +37,11 @@ async function initialize() {
                 operations.start();
                 book.start();
                 worker.wake();
+                if(native && !jobTimer && process.env.NODE_ENV!=='test'){
+                    const update=()=>game.refreshJobs().catch(()=>console.warn('[PD] Saved job sync deferred'));
+                    jobTimer=setInterval(update,45000).unref();
+                    void update();
+                }
             }
         }).catch(error => { initializing = null; throw error; });
     }
@@ -46,17 +53,30 @@ router.initialize = async () => {
     initializing = null;
     await initialize().catch(() => console.warn('[PD] Local registry not ready. Will retry on access.'));
 };
-router.stop = async () => { operations.stop(); await book.stop(); await worker.stop(); await mdt.stop?.(); await government.stop(); };
+router.stop = async () => { clearInterval(jobTimer); operations.stop(); await book.stop(); await worker.stop(); await mdt.stop?.(); await government.stop(); };
 router.use((req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 const ready = async (req,res,next) => { await initialize(); next(); };
 
 const bridge = express.Router();
 bridge.use(ready, delivery.bridgeOnly);
 if (native) {
+    bridge.post('/sheet-refresh',async(req,res)=>{
+        // Only the two reviewed exports can be imported. The merge is one-time and
+        // preserves a preimage, so a replay cannot undo a newer personnel change.
+        const {tabs,previous}=req.body;
+        const digest=x=>require('node:crypto').createHash('sha256').update(JSON.stringify(x)).digest('hex');
+        requireThat(Array.isArray(tabs)&&Array.isArray(previous)&&
+            digest(tabs)==='27c6acb8e7eebba64a0d6912f34602a6ca9a8d25a5e6b28446aed85064589106'&&
+            digest(previous)==='6239757ff5c24c3fe2db50d2b8f3b281dffe3834fc179880e9dd2742b0f40da1',
+            'Unexpected roster source.',400);
+        res.json(await require('../pd/sheetRefresh').apply(tabs,previous));
+    });
+    bridge.post('/reconcile',async(req,res)=>res.json(await game.refreshJobs()));
     bridge.get('/status', async (req,res) => {
         const data=await game.snapshot();
         const registry=await book.read();
         res.json({ writable:data.writable, positions:data.positions.length, registry:registry.imported,
+            jobSync:!!data.jobSync, matched:data.characters.filter(c=>c.syncStatus==='matched').length,
             discord:await discord.channelReady() });
     });
     bridge.use((req,res)=>res.status(409).json({message:'The direct database connector is active.'}));

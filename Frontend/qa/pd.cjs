@@ -19,7 +19,7 @@ const fs=require('node:fs')
  p.setDefaultTimeout(15000)
  const origin='http://127.0.0.1:4780',base=origin+'/pd',errors=[],external=[],writes=[]
  let disconnected=true,deny=false,notLead=false,mdtDenied=false,reader=false,feedDown=false
- let writable=false,online=true,conflict=false
+ let writable=false,online=true,conflict=false,jobSync=false
  const slots=structure.map(s=>({...s,state:s.callsign?'available':'reserved',officer:null}))
  const officer={icName:'Test Officer',badge:1017,discordId:'100000000000000011',citizenId:'CIT_TEST11',strikes:1,sex:'M'}
  slots[0]={...slots[0],state:'occupied',officer}
@@ -64,12 +64,13 @@ const fs=require('node:fs')
     if(f.startsWith('/api/pd-feed/mdt/'))return json({items:[record],page:1,hasMore:false})
    }
    if(f==='/api/pd/game-roster')return feedDown?json({message:'Roster unavailable'},503):
-      json({positions,characters,writable,updatedAt:new Date().toISOString()})
+      json({positions,characters,writable,jobSync,updatedAt:new Date().toISOString()})
    if(reader&&f==='/api/pd/state')return json({
     slots:[{...position,row:5,state:'available',officer:null},slots[2],...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
       ...slots[2],department:'BCSO',row,officer:{icName,strikes:0}
     }))],applications:[{id:20,discordId:'200000000000000001',icName:'Test Applicant',submittedAt:new Date().toISOString()}],
-    history:[],sync:{...game,game:false,websiteOnly:false,nativeRoster:writable,rosterReady:online,bridge:{online}}
+    history:[],sync:{...game,game:false,websiteOnly:false,nativeRoster:writable,rosterReady:online,bridge:{online},
+      jobSync,reviewCount:characters.filter(c=>c.syncStatus==='review').length}
    })
    if(reader&&f==='/api/pd/records')return json({version:1,tabs:[]})
    if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
@@ -188,6 +189,42 @@ const fs=require('node:fs')
   await select(0,'Incident Report');await select(1,'General');await btn('Save to MDT');await p.waitForSelector('.pd-confirmation')
   assert.equal(writes.at(-1).method,'POST');assert.equal(writes.at(-1).f,'/api/pd/mdt/reports')
   assert.deepEqual(errors,[]);assert.equal(writes.length,8)
+  await btn('Close')
+  online=true;jobSync=true
+  Object.assign(characters[0],{citizenId:'CIT_REVIEW',syncStatus:'review',issue:'Rank conflicts with this position.'})
+  characters.push({icName:'Test Deputy',callsign:'102',job:'police',rank:'Deputy',badge:'1047',citizenId:'CIT_MATCH',syncStatus:'matched'})
+  positions[1].gradeAvailable=false
+  Object.assign(positions[2],{managed:false,citizenId:'CIT_MATCH'})
+  await tab('management');await btn('Review police characters')
+  await p.getByText('Rank conflicts with this position.').waitFor()
+  assert.equal(await rows.count(),1);assert.match(await rows.first().innerText(),/CIT_REVIEW/)
+  await p.setViewportSize({width:320,height:568});await shot('PD-Review-320')
+  await btn('Matched 1');assert.equal(await rows.count(),1)
+  assert.match(await rows.first().innerText(),/CIT_MATCH/)
+  await btn('All 2');assert.equal(await rows.count(),2)
+  await p.locator('.pd-search input').fill('cit_review');assert.equal(await rows.count(),1)
+  await btn('FiveM positions 3');await p.getByText('Job grade unavailable').waitFor()
+  assert.equal(await p.getByRole('button',{name:'Edit FiveM position 101'}).count(),0)
+  await btn('Edit FiveM position 102')
+  assert.equal(await input('IC name').isEditable(),false)
+  assert.equal(await form.getByText('Clear position').count(),0)
+  await btn('Cancel');await btn('Edit FiveM position 100')
+  await input('IC name').fill('Test Recruit');await input('Permanent badge').fill('1019')
+  await input('Reason for change').fill('Existing officer')
+  assert.equal(await form.getByRole('button',{name:'Save to FiveM'}).isDisabled(),true)
+  await input('FiveM citizen ID').fill('CIT_NEW');await btn('Save to FiveM');await form.waitFor({state:'detached'})
+  assert.equal(writes.at(-1).body.citizenId,'CIT_NEW')
+  await p.setViewportSize({width:1366,height:830})
+  await tab('management');await p.getByText('Record result').click()
+  await select(0,'appoint');await select(1,'LSPD');await select(2,'Officer');await select(3,'100');await select(4,'F')
+  assert.equal(await input('FiveM citizen ID').evaluate(field=>field.validity.valueMissing),true)
+  await input('FiveM citizen ID').fill('CIT_HIRE')
+  assert.equal(await form.evaluate(el=>el.checkValidity()),true)
+  await btn('Review action');await p.locator('.pd-summary').getByText(/saved job/).waitFor()
+  await p.locator('.pd-summary').getByText('CIT_HIRE').waitFor();await btn('Appoint')
+  await p.waitForSelector('.pd-confirmation')
+  assert.equal(writes.at(-1).body.citizenId,'CIT_HIRE')
+  assert.deepEqual(errors,[]);assert.equal(writes.length,10)
   console.log('PD live roster, interviews and MDT checks passed. Simulated writes',writes.length)
   return
  }

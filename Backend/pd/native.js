@@ -27,7 +27,7 @@ async function invoke(op,payload={}) {
     let res, data;
     try {
         res=await fetch('https://lsreborn.in/api/pd-feed/internal', {
-            method:'POST', redirect:'error', body, signal:AbortSignal.timeout(16000),
+            method:'POST', redirect:'error', body, signal:AbortSignal.timeout(op==='checkJob'?8000:20000),
             headers:{'Content-Type':'application/json','X-LSR-Signature':signature}
         });
         data=await res.json();
@@ -53,8 +53,15 @@ async function snapshot() {
 const match = (a,b) => a.department===b.department && a.callsign===b.callsign && a.rank===b.rank;
 const empty = r => r && !r.icName && !r.badge && !/^reserved$/i.test(r.status);
 function constrain(state, data) {
+    if(data.jobSync){
+        state.sync.jobSync=true;
+        state.sync.reviewCount=data.characters.filter(c=>c.syncStatus==='review').length;
+    }
     for (const s of state.slots) {
-        if (s.state==='available' && !empty(data.positions.find(p=>match(p,s)))) s.state='reserved';
+        const pos=data.positions.find(p=>match(p,s));
+        if (s.state==='available' && (!empty(pos)||pos?.gradeAvailable===false)) s.state='reserved';
+        if(data.jobSync && s.officer && pos?.citizenId && s.officer.icName===pos.icName &&
+            s.officer.badge===Number(pos.badge)) s.officer.citizenId=pos.citizenId;
     }
     const badges=used(data);
     while (state.nextBadge && badges.includes(state.nextBadge)) state.nextBadge++;
@@ -69,6 +76,12 @@ function check(e, data) {
     requireThat(e.icName.length<=72 && /\p{L}/u.test(e.icName) && !/[^\p{L}\p{M}\p{N} .’'-]/u.test(e.icName),
         'Check the character name. FiveM allows up to 72 characters.',400);
     requireThat(dst, 'This position has no matching FiveM slot.');
+    if(data.jobSync){
+        requireThat(e.citizenId && dst.gradeAvailable,'A verified citizen ID and supported job grade are required.');
+        requireThat(!dst.citizenId || dst.citizenId===e.citizenId,'This callsign belongs to another character.');
+        if(['transfer','correct','fire'].includes(e.action)) requireThat(
+            data.positions.find(p=>match(p,e.previous))?.citizenId===e.citizenId,conflict);
+    }
     if(['transfer','correct','fire'].includes(e.action)){
         const src=data.positions.find(p=>match(p,e.previous));
         requireThat(same(src,e.previous),conflict);
@@ -79,18 +92,30 @@ function check(e, data) {
         !(e.previous && match(p,e.previous)) && (Number(p.badge)===e.badge ||
         p.icName.trim().toLowerCase()===e.icName.trim().toLowerCase())),conflict);
 }
-async function send(event){
+function jobEvent(event){
     const {id,action,actorId,icName,department,rank,callsign,badge,rehire,previous}=event;
     const before = previous && {icName:previous.icName,department:previous.department,
         rank:previous.rank,callsign:previous.callsign,badge:previous.badge};
-    const result=await invoke('event',{id,action,actorId,icName,department,rank,callsign,badge,rehire,previous:before});
+    return {id,action,actorId,icName,department,rank,callsign,badge,rehire,previous:before,citizenId:event.citizenId||undefined};
+}
+async function send(event){
+    const result=await invoke('event',jobEvent(event));
     requireThat(result.confirmed===id,'No FiveM confirmation.',503);
 }
 async function getRoster() {
     const {reservedBadges, ...data}=await snapshot();
-    const {officers,pending}=await require('./storage').nativeRecords();
-    for (const p of data.positions) p.managed=officers.some(o=>o.callsign===p.callsign) ||
+    const {officers,pending,rows}=await require('./storage').nativeRecords();
+    for (const p of data.positions) p.managed=Boolean(p.citizenId)||officers.some(o=>o.callsign===p.callsign) ||
         pending.some(e=>[e.callsign,e.previous?.callsign].includes(p.callsign));
+    for (const p of data.positions) if(data.jobSync&&!p.icName&&rows.some(s=>
+        s.callsign===p.callsign&&(s.icName||s.reserved||s.badge)))p.gradeAvailable=false;
+    for (const c of data.characters || []) {
+        if(c.syncStatus!=='review')continue;
+        const slot=rows.find(r=>r.callsign===c.callsign);
+        if(slot?.icName && slot.icName.trim().toLowerCase()!==c.icName.trim().toLowerCase()){
+            c.issue='The existing department roster has a different officer at '+slot.callsign+'. Review both records.';
+        }
+    }
     return data;
 }
 async function editSlot(slotId,body,actorId) {
@@ -100,6 +125,9 @@ async function editSlot(slotId,body,actorId) {
     requireThat(body.revision===p.revision,'The roster changed. Refresh before editing.');
     const storage=require('./storage');
     const {officers,pending,rows}=await storage.nativeRecords();
+    const row=rows.find(s=>s.callsign===p.callsign);
+    if(data.jobSync && !p.icName)requireThat(p.gradeAvailable && row && !row.icName && !row.reserved && !row.badge,
+        'This position is held by the existing roster or has no verified grade.');
     const owner=officers.find(o=>o.callsign===p.callsign);
     requireThat(!owner || owner.discordId!==actorId,'Another manager must edit your own record.',403);
     requireThat(!pending.some(e=>[e.callsign,e.previous?.callsign].includes(p.callsign)), 'This position has a pending update.');
@@ -107,4 +135,21 @@ async function editSlot(slotId,body,actorId) {
         ...officers.map(o=>o.badge), ...data.reservedBadges])].filter(n=>Number.isSafeInteger(n)&&n>0);
     return invoke('slot',{slotId,actorId,body,managed:Boolean(owner),reservedBadges});
 }
-module.exports={invoke,snapshot,constrain,used,check,send,getRoster,editSlot};
+let active;
+async function refreshJobs(){
+    if(active)return active;
+    active=(async()=>{
+        const {rows,pending}=await require('./storage').nativeRecords();
+        const held=rows.filter(s=>s.icName||s.reserved||s.badge||s.discordId);
+        const result=await invoke('syncJobs',{
+            signs:held.map(s=>s.callsign),badges:[...held.map(s=>s.badge),...(rows.historyBadges||[])].filter(Boolean),
+            pending:pending.flatMap(e=>[e.callsign,e.previous?.callsign]).filter(Boolean)
+        });
+        const data=await snapshot();
+        const reconciled=await require('./inbound').reconcile(data);
+        return {gameChanges:result.changed,...reconciled,matchedCharacters:data.characters.filter(p=>p.syncStatus==='matched').length,
+            review:data.characters.filter(p=>p.syncStatus==='review').length};
+    })().finally(()=>{active=null;});
+    return active;
+}
+module.exports={invoke,snapshot,constrain,used,check,send,getRoster,editSlot,jobEvent,refreshJobs};
