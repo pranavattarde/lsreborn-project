@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
 import { useScenarioQuestions } from './useScenarioQuestions';
 import ScenarioQuestions from '../components/ScenarioQuestions';
@@ -68,7 +68,7 @@ const DepartmentForm = ({ type, user }) => {
         const controller = new AbortController();
         const fetchStatus = async () => {
             try {
-                const res = await fetch(`${apiUrl}/api/forms/status/${type}`, {
+                const res = await authFetch(`${apiUrl}/api/forms/status/${type}`, {
                     headers: { 'Authorization': `Bearer ${getAuthToken()}` },
                     signal: controller.signal
                 });
@@ -96,7 +96,7 @@ const DepartmentForm = ({ type, user }) => {
         setSuccess(false);
 
         try {
-            const res = await fetch(`${apiUrl}/api/forms/submit/${type}`, {
+            const res = await authFetch(`${apiUrl}/api/forms/submit/${type}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

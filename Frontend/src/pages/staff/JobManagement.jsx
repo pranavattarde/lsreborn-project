@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ReviewAnswers } from '../../components/AIQualityHUD';
 import { answerLabels } from '../answerLabels';
 import Card from '../../components/Card';
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 import Modal from '../../components/Modal';
 import ServerModeControl from './ServerModeControl';
 import { ToggleLeft, ToggleRight, Loader2, Zap, User, Clock, Shield, Heart, FileText, Briefcase, CheckCircle, XCircle, AlertCircle, ChevronDown, Settings, Calendar, Disc } from 'lucide-react';
@@ -33,7 +33,7 @@ const JobManagement = ({ user }) => {
 
     const fetchSettings = async signal => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings`, {
                 headers: { Authorization: `Bearer ${getAuthToken()}` }, cache: 'no-store',
                 signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(75000)]) : AbortSignal.timeout(75000)
             });
@@ -62,7 +62,7 @@ const JobManagement = ({ user }) => {
         setResults(null);
         async function load() {
             try {
-                const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}`, {
+                const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}`, {
                     headers: { Authorization: `Bearer ${getAuthToken()}` }, signal
                 });
                 if (!res.ok) throw new Error();
@@ -92,7 +92,7 @@ const JobManagement = ({ user }) => {
         }
         setLoading(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}/${id}`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}/${id}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -135,7 +135,7 @@ const JobManagement = ({ user }) => {
         // currentStatus comes from DB as 0 or 1. 
         const newState = currentStatus ? 0 : 1;
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -165,7 +165,7 @@ const JobManagement = ({ user }) => {
         }
         setLoading(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

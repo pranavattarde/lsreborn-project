@@ -51,7 +51,7 @@ function Masthead() {
       <svg viewBox="0 0 240 240">
         <circle cx="120" cy="120" r="115" strokeDasharray=".55 4.9" strokeWidth="6" />
         <circle cx="120" cy="120" r="108" strokeDasharray="135 12 80 112" />
-        <circle cx="120" cy="120" r="100" strokeWidth=".5" />
+        <circle cx="120" cy="120" r="100" strokeWidth=".6" strokeDasharray="220 6 32 6 356 8.32" />
       </svg>
       <span><img src="/wolf.png" alt="" fetchPriority="high" /></span>
     </div>

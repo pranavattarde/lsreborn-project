@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 
 // The server assigns the prompts. Keep drafts keyed by ID so a reorder never
 // attaches a previous answer to a different question.
@@ -12,7 +12,7 @@ export function useScenarioQuestions(userId, type, draft) {
         const controller = new AbortController();
         async function load() {
             try {
-                const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/forms/prompts/${type}`, {
+                const response = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/forms/prompts/${type}`, {
                     headers: { Authorization: 'Bearer ' + getAuthToken() },
                     cache: 'no-store',
                     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)]),

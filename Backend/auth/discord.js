@@ -67,13 +67,35 @@ async function identify(code, redirectUri) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
     if (!token?.access_token || !(Number(token.expires_in) > 0)) throw new Error('Invalid Discord grant');
-    const expiresAt = Date.now() + Math.min(8 * 60 * 60, Number(token.expires_in)) * 1000;
+    const expiresAt = Date.now() + Number(token.expires_in) * 1000;
     const user = await discord('/users/@me', { headers: { Authorization: `Bearer ${token.access_token}` } });
     if (!isId(user?.id) || typeof user.username !== 'string') throw new Error('Invalid Discord profile');
     return {
         profile: { id: user.id, username: user.username, avatar: user.avatar || null },
-        accessToken: token.access_token, expiresAt,
+        accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt,
     };
 }
 
-module.exports = { identify, loadUser };
+async function renewGrant(identity) {
+    if (!identity.refreshToken) throw Object.assign(new Error('Discord login expired'), { expired: true });
+    let token;
+    try {
+        token = await discord('/oauth2/token', {
+            method: 'POST',
+            body: new URLSearchParams({
+                client_id: process.env.DISCORD_CLIENT_ID.trim(),
+                client_secret: process.env.DISCORD_CLIENT_SECRET.trim(),
+                grant_type: 'refresh_token', refresh_token: identity.refreshToken,
+            }),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        });
+    } catch (err) {
+        if (err.status === 400) throw Object.assign(new Error('Discord grant revoked'), { expired: true });
+        throw err;
+    }
+    if (!token?.access_token || !(Number(token.expires_in) > 0)) throw new Error('Invalid Discord grant');
+    return { ...identity, accessToken: token.access_token, refreshToken: token.refresh_token || identity.refreshToken,
+        expiresAt: Date.now() + Number(token.expires_in) * 1000 };
+}
+
+module.exports = { identify, loadUser, renewGrant };

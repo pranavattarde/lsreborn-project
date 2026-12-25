@@ -3,7 +3,8 @@
 const db = require('../db');
 const { transaction } = require('../operations');
 const { recordAudit } = require('../audit');
-const { table, websiteOnly, gameMode, viaRelay } = require('./workspace');
+const { table, websiteOnly, gameMode, viaRelay, native } = require('./workspace');
+const game = require('./native');
 const book = require('./book');
 const { gameConfigured } = require('./delivery');
 const { randomInt } = require('node:crypto');
@@ -60,7 +61,7 @@ const registry = (conn, lock = false) => one(conn, 'SELECT * FROM pd_registry WH
 async function records(conn) {
     const [people] = await conn.query('SELECT * FROM pd_officers');
     const [outstanding] = await conn.query(`SELECT e.payload FROM pd_decisions e WHERE EXISTS (
-        SELECT 1 FROM pd_delivery d WHERE d.event_id=e.event_id AND d.destination IN ('game','sheet') AND d.state <> 'sent')`);
+        SELECT 1 FROM pd_delivery d WHERE d.event_id=e.event_id AND d.destination IN ('game','sheet','native') AND d.state <> 'sent')`);
     const officers = people.map(p => ({
         discordId:p.discord_id, citizenId:p.citizen_id, badge:p.badge, icName:p.ic_name,
         sex:p.sex, strikes:p.strikes, callsign:p.callsign, department:p.department, rank:p.rank_name,
@@ -68,6 +69,10 @@ async function records(conn) {
     return { officers, pending: outstanding.map(e => JSON.parse(e.payload)) };
 }
 
+async function nativeRecords() {
+    const data=await records(scoped(db));
+    return {...data,rows:book.layout((await book.read()).tabs,data.officers)};
+}
 async function directory(actor, sync) {
     const conn=scoped(db);
     const b=await book.read();
@@ -158,11 +163,17 @@ async function locked(work){
         return work({conn,sql,gate,b,rows,...data});
     });
 }
-async function change(ctx,{ actorId, applicationId, action, subject, body }){
+async function change(ctx,{ actorId, applicationId, action, subject, body, snapshot }){
     const {conn,sql,gate,b,rows,officers,pending}=ctx;
-    const gameEnabled=!websiteOnly && gameConfigured();
-    requireThat(!gameMode || gameEnabled || action==='decline','The game bridge is not configured.',503);
-    if(viaRelay && action!=='decline'){
+    const gameEnabled=!websiteOnly && !native && gameConfigured();
+    requireThat(!gameMode || gameEnabled || native || action==='decline','The game bridge is not configured.',503);
+    const pushSlot = native && !['decline','strike','overturn'].includes(action);
+    if (pushSlot) {
+        requireThat(action!=='sync','Use the native roster to update assignments.',400);
+        requireThat(snapshot,'Refresh the FiveM roster before changing personnel.',503);
+        rows.historyBadges=[...(rows.historyBadges||[]), ...game.used(snapshot)];
+    }
+    if(viaRelay && !native && action!=='decline'){
         const source=await require('./gameRoster').health(conn);
         requireThat(source.online,'FiveM roster data is not current. Wait for a complete game update before assigning officers.',503);
     }
@@ -182,6 +193,10 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
         body={...body,citizenId:officers.find(o=>o.discordId===id)?.citizenId||body.citizenId||'WEB_'+id};
     }
     const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge,gameEnabled,websiteOnly});
+    if (pushSlot) {
+        event.rehire=officers.some(o=>o.discordId===event.discordId && o.badge===event.badge) || action==='link';
+        game.check(event,snapshot);
+    }
     if(action==='assign')event.action='link';
     if(application && !websiteOnly){
         const posting=application.interview_delivery==='posting';
@@ -205,6 +220,7 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
         [revision,event.id,event.applicationId,JSON.stringify(event)]);
     if(!websiteOnly){
         const destinations=[];
+        if(pushSlot)destinations.push('native');
         if(gameEnabled && action!=='decline')destinations.push('game');
         if(['appoint','fire','decline'].includes(action))destinations.push('discord');
         for(const target of destinations){
@@ -215,7 +231,10 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
     await recordAudit(conn,actorId,'PD '+(websiteOnly?'test ':'')+action+' '+event.id+' for '+event.discordId);
     return event;
 }
-const commit=args=>locked(ctx=>change(ctx,args));
+async function commit(args) {
+    const snapshot=native && !['decline','strike','overturn'].includes(args.action) ? await game.snapshot() : null;
+    return locked(ctx=>change(ctx,{...args,snapshot}));
+}
 async function syncExisting(actorId,body){
     requireThat(!websiteOnly && gameConfigured(),'FiveM sync is not configured.',503);
     return locked(ctx=>change(ctx,{actorId,subject:body.discordId,action:'sync',body}));
@@ -231,6 +250,7 @@ async function retry(id, actorId) {
 }
 
 async function editOfficer(actorId,body){
+    const snapshot=native ? await game.snapshot() : null;
     return locked(async ctx=>{
         const {b,rows,officers,pending}=ctx;
         requireThat(b.imported&&body.version===b.version,'The roster changed. Refresh before editing.');
@@ -247,7 +267,7 @@ async function editOfficer(actorId,body){
         if(existing){
             requireThat(candidate===existing.discordId,'Account links cannot be reassigned.');
             const moving=body.callsign!==body.source;
-            return change(ctx,{actorId,subject:candidate,action:moving?'transfer':'correct',
+            return change(ctx,{actorId,snapshot,subject:candidate,action:moving?'transfer':'correct',
                 body:{...body,expectedCallsign:existing.callsign,expectedStrikes:existing.strikes}});
         }
         requireThat(!/^\d{17,20}$/.test(discordId)||discordId===candidate,'The recorded Discord account must match.');
@@ -259,12 +279,12 @@ async function editOfficer(actorId,body){
                 !/^\d+$/.test(body.icName.trim())&&['M','F'].includes(body.sex),'Enter a valid character name and sex.',400);
             requireThat(!rows.some(r=>r!==source&&r.icName.toLowerCase()===body.icName.trim().toLowerCase()),'That officer name is in use.');
             Object.assign(source,{icName:body.icName.trim(),sex:body.sex,reserved:false});
-            return change(ctx,{actorId,action:'link',body});
+            return change(ctx,{actorId,snapshot,action:'link',body});
         }
         // Repair legacy placeholder rows only after explicit confirmation.
         requireThat(!source.reserved||body.confirmRepair===true,'Confirm the correction of this incomplete row.');
         if(source.reserved)Object.assign(source,{reserved:false,icName:'',discordId:''});
-        return change(ctx,{actorId,action:'assign',body});
+        return change(ctx,{actorId,snapshot,action:'assign',body});
     });
 }
-module.exports={initialize,editOfficer,syncExisting,commit,locked,change,directory,retry,createTestInterview};
+module.exports={initialize,editOfficer,syncExisting,commit,locked,change,directory,retry,createTestInterview,nativeRecords};

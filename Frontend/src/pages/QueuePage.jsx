@@ -4,7 +4,7 @@ import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import { ShieldCheck, Crown, HeartPulse, Siren, Users } from 'lucide-react';
 
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import { useFormAvailability } from './useFormAvailability';
 
 const endpoint = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '') + '/api/queue/';
@@ -13,7 +13,7 @@ const connectUrl = /^(fivem:\/\/connect\/[\w.-]+(:\d{1,5})?|https:\/\/cfx\.re\/j
     ? configuredUrl : null;
 
 async function queueRequest(path, queueType, signal) {
-    const response = await fetch(endpoint + path, {
+    const response = await authFetch(endpoint + path, {
         method: path === 'status' ? 'GET' : 'POST',
         headers: { Authorization: 'Bearer ' + getAuthToken(), 'Content-Type': 'application/json' },
         body: queueType ? JSON.stringify({ queueType }) : undefined,

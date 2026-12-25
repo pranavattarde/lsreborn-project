@@ -8,7 +8,8 @@ const { requireThat } = require('../pd/personnel');
 const storage = require('../pd/storage');
 const delivery = require('../pd/delivery');
 const discord = require('../pd/discord');
-const {websiteOnly, workspace, gameMode,viaRelay} = require('../pd/workspace');
+const {websiteOnly, workspace, gameMode,viaRelay,native} = require('../pd/workspace');
+const game = require('../pd/native');
 const book = require('../pd/book');
 const government = require('../government');
 const operations = require('../pd/operations');
@@ -51,6 +52,15 @@ const ready = async (req,res,next) => { await initialize(); next(); };
 
 const bridge = express.Router();
 bridge.use(ready, delivery.bridgeOnly);
+if (native) {
+    bridge.get('/status', async (req,res) => {
+        const data=await game.snapshot();
+        const registry=await book.read();
+        res.json({ writable:data.writable, positions:data.positions.length, registry:registry.imported,
+            discord:await discord.channelReady() });
+    });
+    bridge.use((req,res)=>res.status(409).json({message:'The direct database connector is active.'}));
+}
 bridge.post('/pull', async (req,res) => res.json({ items:await delivery.pull() }));
 bridge.post('/ack', async (req,res) => {
     await delivery.acknowledge(req.body);
@@ -89,6 +99,21 @@ router.use((req,res,next)=>{
     }
     next();
 });
+if (native) {
+    router.get('/mdt/:key/:id',async(req,res)=>res.json(await game.invoke('detail',req.params)));
+    router.get('/game-roster',async(req,res)=>res.json(await game.getRoster()));
+    router.post('/game-roster/:id',async(req,res)=>{
+        requireThat(/^[1-9]\d{0,9}$/.test(req.params.id),'Invalid FiveM position.',400);
+        res.json(await game.editSlot(Number(req.params.id),req.body,req.user.id));
+    });
+    const write = async(req,res)=>{
+        const {key,id=null}=req.params;
+        const saved=await game.invoke('mdt',{key,id,actorId:req.user.id,body:req.body});
+        res.status(id ? 200 : 201).json(saved);
+    };
+    router.post('/mdt/:key',write);
+    router.patch('/mdt/:key/:id',write);
+}
 router.use('/mdt',mdt);
 operations.routes(router);
 router.get('/records',async(req,res)=>res.json(await book.read()));
@@ -111,7 +136,17 @@ router.get('/state', async (req,res) => {
         discord:!websiteOnly && discord.configured(), game:!websiteOnly && delivery.gameConfigured(),
         government:!websiteOnly && government.status().enabled
     });
-    if(viaRelay){
+    if(native){
+        state.sync.game=false;
+        state.sync.nativeRoster=true;
+        try{
+            const snapshot=await game.snapshot();
+            game.constrain(state,snapshot);
+            state.sync.bridge={online:true,last:snapshot.updatedAt};
+        }catch{
+            state.sync.bridge={online:false,last:null,issue:'source_unavailable'};
+        }
+    }else if(viaRelay){
         const health=await gameRoster.health();
         state.sync.bridge=health;
         state.sync.game=state.sync.game&&health.online;
@@ -131,7 +166,9 @@ async function apply(req, res, args) {
     if(!websiteOnly)worker.wake();
     const summary = event.action==='appoint' ? ' Badge #'+event.badge+' · '+event.department+' '+event.rank+' · '+event.callsign+'.' : '';
     const message=websiteOnly ? 'Saved in the website test workspace.' :
+        native && ['appoint','fire'].includes(event.action) ? 'Saved. Discord will post after FiveM confirms the roster. Check Activity.' :
         ['appoint','decline','fire'].includes(event.action) ? 'Decision saved. Discord response queued. Check Activity for delivery status.' :
+        native && event.action==='strike' ? 'Strike recorded on the website.' :
         gameMode ? 'Change saved. Check Activity for game confirmation.' : 'Change saved to the department roster.';
     res.status(202).json({id:event.id,message:message+summary});
 }

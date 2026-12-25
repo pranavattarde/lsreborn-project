@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Loader2, ShieldCheck, UsersRound } from 'lucide-react';
 import Card from '../../components/Card';
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 
 const modes = [
     { id: 'allowlisted', name: 'Allowlisted', icon: UsersRound, detail: 'Pause whitelist applications. Members with either Discord role can apply to open departments.' },
@@ -23,7 +23,7 @@ export default function ServerModeControl({ isAdmin, setting, busy, setBusy, rel
         setPending(mode.id);
         setNotice(null);
         try {
-            const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/server-mode`, {
+            const response = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/server-mode`, {
                 method: 'POST',
                 signal: AbortSignal.timeout(75000),
                 headers: {

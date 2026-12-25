@@ -3,7 +3,7 @@ import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import AIQualityHUD from '../components/AIQualityHUD';
 import { ArrowDown, ArrowLeft, ArrowUpRight, BadgeCheck, Siren, HeartPulse, BrainCircuit, LockKeyhole, UserCog, Loader2, Sparkles } from 'lucide-react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import { useApplicationDraft } from './useApplicationDraft';
 import { useScenarioQuestions } from './useScenarioQuestions';
 import ScenarioQuestions from '../components/ScenarioQuestions';
@@ -48,7 +48,7 @@ const WhitelistForm = ({ user, onBack }) => {
         };
 
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/applications`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/applications`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -254,7 +254,7 @@ const ApplicationPage = ({ user, setPage, directPage, children }) => {
         setLoadingStatus(true);
         setStatusError(false);
         const load = async path => {
-            const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/forms/' + path, {
+            const res = await authFetch((import.meta.env.VITE_API_URL || '') + '/api/forms/' + path, {
                 headers: { Authorization: 'Bearer ' + getAuthToken() },
                 signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)])
             });

@@ -121,19 +121,19 @@ async function assertUniqueBolo(conn, actor, values, exclude) {
     if (matches.length) throw new MdtError(409, 'duplicate', 'An active BOLO already exists for this subject and report.');
 }
 
-async function create(conn, m, a, v) {
+async function create(conn, m, a, v, authorId) {
     const insert = async (sql, values) => (await query(conn, sql, values)).insertId;
     if (m === modules.reports) {
         const content = html(v.content);
         const id = await insert('INSERT INTO mdt_reports (title,type,contentyjs,contentplaintext,author,authorplaintext) VALUES (?,?,?,?,?,?)',
-            [v.title, v.type, JSON.stringify(content), content, a.citizenId, a.name]);
+            [v.title, v.type, JSON.stringify(content), content, authorId, a.name]);
         await query(conn, "INSERT INTO mdt_reports_restrictions (reportid,type,identifier) VALUES (?,'jobtype','leo')", [id]);
         await query(conn, 'INSERT INTO mdt_reports_tags (reportid,tag) VALUES (?,?)', [id, v.tag]);
         return id;
     }
     if (m === modules.cases) {
         const id = await insert('INSERT INTO mdt_cases (case_number,title,summary,status,priority,assigned_department,created_by,created_by_name)' +
-            " VALUES ('',?,?,?,?,?,?,?)", [v.title,v.summary,v.status,v.priority,a.job,a.citizenId,a.name]);
+            " VALUES ('',?,?,?,?,?,?,?)", [v.title,v.summary,v.status,v.priority,a.job,authorId,a.name]);
         await query(conn, "UPDATE mdt_cases SET case_number=CONCAT('CASE-',YEAR(NOW()),'-',?) WHERE id=?", [String(id).padStart(5,'0'), id]);
         return id;
     }
@@ -146,9 +146,9 @@ async function create(conn, m, a, v) {
         if (v.case_id) await rowFor(conn, modules.cases, a, v.case_id, true);
         if (v.report_id) await rowFor(conn, modules.reports, a, v.report_id, true);
         const id = await insert('INSERT INTO mdt_evidence_items (case_id,report_id,title,type,serial,notes,location,stash_id,`stored`,last_holder,created_by)' +
-            " VALUES (?,?,?,?,?,?,?,'',0,?,?)", [v.case_id || null,v.report_id || null,v.title,v.type,v.serial,v.notes,v.location,a.citizenId,a.citizenId]);
+            " VALUES (?,?,?,?,?,?,?,'',0,?,?)", [v.case_id || null,v.report_id || null,v.title,v.type,v.serial,v.notes,v.location,authorId,authorId]);
         await query(conn, 'INSERT INTO mdt_evidence_custody (evidence_id,from_citizenid,to_citizenid,action,notes)' +
-            " VALUES (?,NULL,?,'collected',?)", [id, a.citizenId, v.notes]);
+            " VALUES (?,NULL,?,'collected',?)", [id, authorId, v.notes]);
         return id;
     }
     if (m === modules.bulletins) return insert('INSERT INTO mdt_bulletins (content) VALUES (?)', [v.content]);
@@ -162,17 +162,22 @@ async function edit(conn, m, a, row, v) {
             await query(conn, 'UPDATE mdt_reports SET title=?,dateupdated=CURRENT_TIMESTAMP WHERE id=?', [v.title, id]);
             return;
         }
-        // A different native format (e.g. binary Yjs) must stay in the game editor.
-        let original = row.contentyjs;
-        if (typeof original === 'string' && original !== row.contentplaintext) {
-            try { original = JSON.parse(original); } catch { original = null; }
-        }
+        // ps-mdt also stores JSON-encoded HTML in a LONGBLOB. Decode strictly:
+        // replacing invalid bytes could corrupt a native collaborative document.
+        const rawText = typeof row.contentyjs === 'string' && row.contentyjs === row.contentplaintext;
+        let original;
+        try {
+            const encoded = Buffer.isBuffer(row.contentyjs)
+                ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(row.contentyjs)
+                : row.contentyjs;
+            if (typeof encoded === 'string') original = rawText ? encoded : JSON.parse(encoded);
+        } catch { /* Unsupported native formats stay in the game editor. */ }
         if (typeof original !== 'string' || original !== row.contentplaintext) {
             throw new MdtError(409, 'native_editor', 'Open this report in-game to preserve its native editor data.');
         }
         const content = original + html('Addendum · ' + a.name + ' · ' + new Date().toISOString() + '\n' + v.addendum);
         await query(conn, 'UPDATE mdt_reports SET title=?,contentyjs=?,contentplaintext=?,dateupdated=CURRENT_TIMESTAMP WHERE id=?',
-            [v.title, JSON.stringify(content), content, id]);
+            [v.title, rawText ? content : JSON.stringify(content), content, id]);
     } else if (m === modules.cases) {
         await query(conn, 'UPDATE mdt_cases SET title=?,summary=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',
             [v.title,v.summary,v.priority,v.status,id]);
@@ -186,7 +191,11 @@ async function edit(conn, m, a, row, v) {
         await query(conn, 'UPDATE mdt_bulletins SET content=? WHERE id=?', [v.content,id]);
     } else if (m === modules.citizens) {
         if (row.profile_id) await query(conn, 'UPDATE mdt_profiles SET notes=? WHERE id=? AND citizenid=?', [v.notes,row.profile_id,id]);
-        else await query(conn, 'INSERT INTO mdt_profiles (citizenid,fullname,notes) VALUES (?,?,?)', [id,row.fullname || id,v.notes]);
+        else {
+            const fullname = row.fullname || id;
+            if (Array.from(fullname).length > 50) throw invalid('The character name exceeds the MDT profile limit.');
+            await query(conn, 'INSERT INTO mdt_profiles (citizenid,fullname,notes) VALUES (?,?,?)', [id,fullname,v.notes]);
+        }
     } else if (m === modules.vehicles) {
         await query(conn, 'UPDATE player_vehicles SET mdt_vehicle_information=? WHERE id=?', [v.information,id]);
     } else throw noWrite();
@@ -194,6 +203,8 @@ async function edit(conn, m, a, row, v) {
 
 async function save(conn, key, actor, fields, body, id) {
     const m = modules[key];
+    // A department writer has a web attribution, never a character for ACL checks.
+    const authorId = actor.authorId ?? actor.citizenId;
     const values = validate(fields, body?.values);
     if (id) {
         if (!fields.every(f => Object.hasOwn(body.values, f.key))) throw invalid('Send all editable fields.');
@@ -201,10 +212,10 @@ async function save(conn, key, actor, fields, body, id) {
         if (version(row) !== body.version) throw conflict();
         await edit(conn, m, actor, row, values);
     } else {
-        id = await create(conn, m, actor, values);
+        id = await create(conn, m, actor, values, authorId);
     }
     await query(conn, 'INSERT INTO mdt_audit_logs (actor_citizenid,actor_name,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?)',
-        [actor.citizenId, actor.name, body.version ? 'web_update' : 'web_create', key, String(id),
+        [authorId, actor.name, body.version ? 'web_update' : 'web_create', key, String(id),
             JSON.stringify({ source: 'lsreborn', discordId: actor.discordId, fields: Object.keys(values) })]);
     return detail(conn, m, await rowFor(conn, m, actor, id));
 }

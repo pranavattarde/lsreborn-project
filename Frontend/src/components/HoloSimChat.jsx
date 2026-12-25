@@ -1,4 +1,4 @@
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import React, { useState, useEffect, useRef } from 'react';
 import { Terminal, Send, RotateCcw, Lock, Trophy, Loader2, AlertCircle, User, Bot, Radio, RefreshCw } from 'lucide-react';
 
@@ -74,7 +74,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
         console.log('[HoloSim] Auth Token:', getAuthToken() ? 'Present' : 'MISSING!');
 
         try {
-            const response = await fetch(apiUrl, {
+            const response = await authFetch(apiUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -131,7 +131,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
         setMessages(prev => [...prev, { type: 'user', content: userMessage }]);
 
         try {
-            const response = await fetch(`${import.meta.env.VITE_API_URL}/api/holosim/message`, {
+            const response = await authFetch(`${import.meta.env.VITE_API_URL}/api/holosim/message`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -174,7 +174,7 @@ const HoloSimChat = ({ scenarioType = 'pd', onComplete }) => {
     // Reset simulation
     const resetSimulation = async () => {
         try {
-            await fetch(`${import.meta.env.VITE_API_URL}/api/holosim/reset`, {
+            await authFetch(`${import.meta.env.VITE_API_URL}/api/holosim/reset`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${getAuthToken()}`

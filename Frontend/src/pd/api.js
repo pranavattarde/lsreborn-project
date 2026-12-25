@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken, sessionId } from '../auth';
 
 const api = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '') + '/api/pd';
 export const PDContext = createContext(null);
@@ -8,14 +8,16 @@ export function useRequest() {
   const { revoke, setMdtIssue, workspace, gameReader } = useContext(PDContext);
   return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
     const token = getAuthToken();
+    const identity = sessionId() || token;
     const timeout = AbortSignal.timeout(75000);
     if (!token) {
       revoke();
       throw new Error('Please sign in again.');
     }
-    const liveRead = gameReader && (path === '/game-roster' || /^\/mdt(?:\/|$)/.test(path));
-    if (liveRead && method !== 'GET') throw new Error('FiveM records are read-only.');
-    const response = await fetch((liveRead ? '/api/pd-feed' : api) + path, {
+    // Direct reads stay on the VPS. All edits and the roster pass through
+    // the central session, role and personnel checks on the application API.
+    const liveRead = gameReader && method === 'GET' && /^\/mdt(?:\/[^/?]+)?(?:\?|$)/.test(path);
+    const response = await authFetch((liveRead ? '/api/pd-feed' : api) + path, {
       method, cache: 'no-store', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
@@ -26,7 +28,7 @@ export function useRequest() {
     });
     const data = await response.json().catch(() => null);
     const mdtDenied = path.startsWith('/mdt') && ['actor_unavailable', 'read_only'].includes(data?.code);
-    if (getAuthToken() !== token || response.status === 401 || (response.status === 403 && !mdtDenied)) {
+    if ((sessionId() || getAuthToken()) !== identity || response.status === 401 || (response.status === 403 && !mdtDenied)) {
       revoke();
       throw new Error('Your access has changed. Sign in again to check your role.');
     }

@@ -49,7 +49,7 @@ export function CitizenId({ value, update }) {
   </label>;
 }
 
-function Confirmation({ websiteOnly, game, action, person, slot, values }) {
+function Confirmation({ websiteOnly, game, native, action, person, slot, values }) {
   const { gameReader } = useContext(PDContext);
   const assigning = action === 'appoint' || action === 'transfer';
   return <div className="pd-summary">
@@ -66,17 +66,21 @@ function Confirmation({ websiteOnly, game, action, person, slot, values }) {
     </dl>
     {action === 'fire' && <p className="pd-warning">This will release the rank and callsign. Badge #{person.badge} stays with this officer.</p>}
     {action === 'appoint' && <p>The server will assign a permanent badge or reuse this officer’s existing badge.</p>}
+    {native && ['appoint', 'transfer', 'fire'].includes(action) &&
+      <p>This updates the FiveM roster. Character jobs stay unchanged.</p>}
     {websiteOnly ? <p>Only website records will change. Check Operations for message previews.</p> :
       ['appoint', 'fire', 'decline'].includes(action) && <p>
-        This queues a public notice in the PD response channel on Discord. The notice mentions the account above and includes the IC name
+        {native && action === 'appoint'
+          ? 'After FiveM confirms the assignment, a public notice goes to the PD response channel on Discord.'
+          : 'This queues a public notice in the PD response channel on Discord.'} The notice mentions the account above and includes the IC name
         {action === 'decline' ? '. The reason stays private.' : ', department, rank and badge number. The callsign stays private.'}
       </p>}
-    {!websiteOnly && !game && action !== 'decline' && <p>The website saves the roster change. {gameReader
+    {!native && !websiteOnly && !game && action !== 'decline' && <p>The website saves the roster change. {gameReader
       ? 'FiveM records are read-only and will stay unchanged.' : 'FiveM sync is off.'}</p>}
   </div>;
 }
 
-export default function Personnel({ waiting, websiteOnly, game, application, slot, slots, close, success, reload, sop }) {
+export default function Personnel({ waiting, websiteOnly, game, native, application, slot, slots, close, success, reload, sop }) {
   const { actorId, gameReader } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
@@ -117,7 +121,7 @@ export default function Personnel({ waiting, websiteOnly, game, application, slo
   return <Drawer eyebrow={application ? 'Interview result' : linking ? 'Account link' : 'Officer record'}
     title={person.icName} onClose={close} pending={pending}>
     {review ? <>
-      <Confirmation websiteOnly={websiteOnly} game={game} action={action} person={person} slot={slot} values={values} />
+      <Confirmation websiteOnly={websiteOnly} game={game} native={native} action={action} person={person} slot={slot} values={values} />
       <Problem error={error} write retry={conflict ? reload : undefined} action="Reload records" />
       <div className="pd-actions">
         <button type="button" className={['decline', 'fire'].includes(action) ? 'pd-danger' : 'pd-btn'}
@@ -141,7 +145,9 @@ export default function Personnel({ waiting, websiteOnly, game, application, slo
           )}
         </select>
       </label>}
-      {waiting && <p className="pd-warning">{gameReader
+      {waiting && <p className="pd-warning">{native
+        ? 'The FiveM roster is offline. You can still decline this interview.'
+        : gameReader
         ? 'Appointments are paused until the FiveM write connection is restored.'
         : 'Appointments require a current FiveM roster. Retry after the game server connects.'}</p>}
       {assigning && <Assignment slots={slots} values={values} update={update} />}

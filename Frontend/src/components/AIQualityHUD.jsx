@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 
 export function Originality({ report }) {
     if (!report) return null;
@@ -44,7 +44,7 @@ export default function AIQualityHUD({ inputText = '' }) {
         const controller = new AbortController();
         const timer = setTimeout(async () => {
             try {
-                const response = await fetch((import.meta.env.VITE_API_URL || '') + '/api/analysis', {
+                const response = await authFetch((import.meta.env.VITE_API_URL || '') + '/api/analysis', {
                     method: 'POST', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
                     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getAuthToken() },
                     body: JSON.stringify({ text: inputText })

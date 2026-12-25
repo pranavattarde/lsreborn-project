@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import Card from '../components/Card';
 import AnimatedButton from '../components/AnimatedButton';
 import { BrainCircuit, CheckCircle, XCircle, AlertTriangle, Clock } from 'lucide-react';
@@ -18,7 +18,7 @@ const QuizPage = ({ user, setPage }) => {
 
     useEffect(() => {
         const controller = new AbortController();
-        fetch((import.meta.env.VITE_API_URL || '') + '/api/forms/quiz', {
+        authFetch((import.meta.env.VITE_API_URL || '') + '/api/forms/quiz', {
             headers: { Authorization: 'Bearer ' + getAuthToken() },
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(75000)])
         }).then(async res => {
@@ -51,7 +51,7 @@ const QuizPage = ({ user, setPage }) => {
         const formattedAnswers = Object.entries(answers).map(([q, a]) => ({ question: q, answer: a }));
 
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/forms/submit/whitelist`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/forms/submit/whitelist`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

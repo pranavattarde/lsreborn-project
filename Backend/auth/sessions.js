@@ -47,16 +47,24 @@ function createSessions({ clock = Date.now, refresh = loadUser, limit = 5000, on
     }
 
     // Check and consume synchronously before the first await, even for parallel requests.
-    function exchange(ticket, verifier) {
+    function consume(ticket, verifier, origin) {
         if (!isKey(ticket) || !isKey(verifier)) return null;
         const key = digest(ticket);
         const entry = tickets.get(key);
         if (!entry || entry.expiresAt <= clock() || entry.challenge !== digest(verifier)) return null;
+        if (origin && entry.identity.origin && origin !== entry.identity.origin) return null;
         tickets.delete(key);
+        return entry.identity;
+    }
+    function exchange(ticket, verifier) {
+        const identity = consume(ticket, verifier);
+        return identity ? temporary(identity) : null;
+    }
+    function temporary(identity) {
         if (sessions.size >= limit) sweep();
         if (sessions.size >= limit) throw new Error('Session capacity reached');
         const token = randomKey();
-        sessions.set(digest(token), entry.identity);
+        sessions.set(digest(token), identity);
         return token;
     }
 
@@ -102,11 +110,29 @@ function createSessions({ clock = Date.now, refresh = loadUser, limit = 5000, on
         if (isKey(token)) sessions.delete(digest(token));
     }
 
-    return { issue, exchange, userFor, userId, revoke, sweep };
+    return { issue, consume, temporary, exchange, userFor, userId, revoke, sweep };
 }
 
 const sessions = createSessions({
     onConcurrent: () => console.info('[AUTH] Distinct active member sessions verified within 60s')
 });
 setInterval(sessions.sweep, 60_000).unref();
-module.exports = { sessions, createSessions, isKey, randomKey };
+let durable;
+function browser() {
+    if (durable) return durable;
+    const secret = (process.env.AUTH_SESSION_SECRET || process.env.DISCORD_CLIENT_SECRET || '').trim();
+    if (secret.length < 24) throw new Error('Missing session key');
+    const store = require('./browserStore').browserStore(require('../db'));
+    durable = require('./browserSessions').createBrowserSessions({
+        store, secret, issuer: process.env.BACKEND_URL?.trim() || 'lsreborn'
+    });
+    setInterval(() => durable.sweep().catch(() => console.warn('[AUTH] Session cleanup deferred')), 300000).unref();
+    return durable;
+}
+const legacy = { ...sessions };
+sessions.userFor = (token, opts) => token?.includes('.') ? browser().userFor(token, opts) : legacy.userFor(token, opts);
+sessions.userId = token => {
+    try { return token?.includes('.') ? browser().verify(token)?.sub : legacy.userId(token); }
+    catch { return undefined; }
+};
+module.exports = { sessions, browser, createSessions, isKey, randomKey };

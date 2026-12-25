@@ -11,8 +11,9 @@ const labels = {
   appoint: 'Appointed', decline: 'Interview declined', fire: 'Service terminated',
   strike: 'Strikes updated', transfer: 'Assignment changed', link: 'Officer linked', correct: 'Details corrected', overturn: 'Strike removed'
 };
-const integrations = { website: 'Website', game: 'FiveM', sheet: 'Sheets', discord: 'Discord' };
+const integrations = { website: 'Website', game: 'FiveM', native: 'FiveM roster', sheet: 'Sheets', discord: 'Discord' };
 const issueHelp = {
+  native_unavailable: 'Check the FiveM position and retry the roster update. The announcement waits for confirmation.',
   offline: 'Waiting for the officer to join FiveM on the linked character.',
   identity_mismatch: 'Verify the Discord account and citizen ID before retrying.',
   mapping_missing: 'The department or rank needs a game job and grade mapping.',
@@ -57,7 +58,7 @@ function TestCandidate({ close, created }) {
   </Drawer>;
 }
 
-function Interviews({ applications, ready, choose, create }) {
+function Interviews({ applications, ready, choose, create, native }) {
   const { setPage } = useContext(PDContext);
   return <>
     <div className="pd-toolbar">
@@ -68,7 +69,7 @@ function Interviews({ applications, ready, choose, create }) {
     {!applications.length ? <Empty icon={ClipboardCheck} title="No interviews awaiting a result">
       <p>Approved PD applications will appear here as soon as they’re accepted.</p>
     </Empty> : <>
-      <p className="pd-caption">Record the outcome after each interview.</p>
+      <p className="pd-caption">{native ? 'Open an approved application to start the interview. Review the result before confirming it.' : 'Record the outcome after each interview.'}</p>
       <ul className="pd-results">
         {applications.map(app => <li key={app.id}>
           <button type="button" disabled={!ready} onClick={() => choose({ application: String(app.id) })}>
@@ -82,18 +83,20 @@ function Interviews({ applications, ready, choose, create }) {
   </>;
 }
 
-function Officers({ slots, ready, game, choose }) {
+function Officers({ slots, ready, game, choose, native }) {
   const { actorId, gameReader } = useContext(PDContext);
   const [query, setQuery] = useState('');
   const occupied = slots.filter(s => s.officer && !(gameReader && isTeamPlaceholder(s)));
   const officers = filterSlots(occupied, { query });
   return <>
     <div className="pd-toolbar">
-      <h3>{gameReader ? 'Website officer records' : 'Officer records'}</h3>
+      <h3>{native ? 'Department officers' : gameReader ? 'Website officer records' : 'Officer records'}</h3>
       <SearchBox label="Search officers" value={query} onChange={setQuery} />
     </div>
-    {gameReader && <p className="pd-caption">Link Discord to manage an imported officer on the website. See Roster for FiveM positions and police characters.</p>}
-    {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : gameReader ? 'No website officer records' : 'No officers on the roster'} /> :
+    {gameReader && <p className="pd-caption">{native
+      ? 'Use Management for account links, transfers, strikes and dismissals. Edit service status and units in FiveM positions.'
+      : 'Link Discord to manage an imported officer on the website. See Roster for FiveM positions and police characters.'}</p>}
+    {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : gameReader && !native ? 'No website officer records' : 'No officers on the roster'} /> :
       <ul className="pd-results">
         {officers.map(slot => {
           const link = canLink(slot);
@@ -157,12 +160,14 @@ export default function Management() {
   const { data, loading, error, refresh } = useResource('/state');
   const [creating, setCreating] = useState(false);
   const [selected, choose] = useState(historyTarget);
-  const [tab, setTab] = useState(selected?.position ? 'Officers' : 'Interviews');
+  const [tab, setTab] = useState(() => selected?.position || window.location.hash === '#management?officers=1' ? 'Officers' : 'Interviews');
   const [message, setMessage] = useState('');
   const slot = selected?.position && data?.slots.find(row => slotKey(row) === selected.position);
   const application = selected?.application && data?.applications.find(a => String(a.id) === selected.application);
-  const ready = data?.sync.rosterReady;
-  const waiting = !!data?.sync.bridge && !data.sync.bridge.online;
+  const native = data?.sync.nativeRoster === true;
+  const ready = native ? !!data.sync.bridge?.online : data?.sync.rosterReady;
+  const waiting = native ? !ready : !!data?.sync.bridge && !data.sync.bridge.online;
+  const game = !native && data?.sync.game;
   const found = (application && application.discordId !== actorId) ||
     (slot && slot.officer?.discordId !== actorId && (canLink(slot) || canManage(slot)));
   function close() {
@@ -199,8 +204,8 @@ export default function Management() {
           </button>
         )}
       </div>
-      {tab === 'Interviews' && <Interviews applications={data.applications} create={data.websiteOnly ? () => setCreating(true) : null} ready={ready} choose={select} />}
-      {tab === 'Officers' && <Officers slots={data.slots} ready={ready && !waiting} game={data.sync.game} choose={select} />}
+      {tab === 'Interviews' && <Interviews applications={data.applications} create={data.websiteOnly ? () => setCreating(true) : null} native={native} ready={ready || native} choose={select} />}
+      {tab === 'Officers' && <Officers slots={data.slots} native={native} ready={ready && !waiting} game={game} choose={select} />}
       {tab === 'Activity' && <Activity history={data.history} success={success} />}
       {creating && <TestCandidate close={() => setCreating(false)} created={result => {
         setCreating(false);
@@ -208,9 +213,9 @@ export default function Management() {
         refresh();
       }} />}
       {selected && !found && <p role="alert" className="pd-warning">The selected record is no longer available for action.</p>}
-      {ready && found && (!slot || !waiting) && (slot && needsGameLink(slot, data.sync.game)
+      {(ready || (native && application)) && found && (!slot || !waiting) && (slot && needsGameLink(slot, game)
         ? <EditOfficer slot={slot} data={data} close={close} success={success} />
-        : <Personnel waiting={waiting} websiteOnly={data.websiteOnly} game={data.sync.game} application={application} slot={slot} slots={data.slots} sop={data.sop}
+        : <Personnel waiting={waiting} websiteOnly={data.websiteOnly} game={game} native={native} application={application} slot={slot} slots={data.slots} sop={data.sop}
             success={success} close={close} reload={reload} />)}
     </>}
   </>;

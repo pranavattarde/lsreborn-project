@@ -6,12 +6,13 @@ const field = (key, label, maxLength, required = false) =>
     ({ key, label, type: maxLength > 255 ? 'textarea' : 'text', required, maxLength });
 const select = (key, label, options) => ({ key, label, type: 'select', options, required: true });
 const title = field('title', 'Title', 120, true);
+const shortTitle = field('title', 'Title', 100, true);
 const notes = field('notes', 'Notes', 4000);
-const cases = [title, field('summary', 'Summary', 6000),
+const cases = [shortTitle, field('summary', 'Summary', 6000),
     select('priority', 'Priority', ['medium', 'low', 'high']),
     select('status', 'Status', ['open', 'in_progress', 'closed'])];
-const evidence = [title, field('type', 'Evidence type', 40, true),
-    field('serial', 'Serial number', 64), field('location', 'Location', 120), notes];
+const evidence = [shortTitle, field('type', 'Evidence type', 50, true),
+    field('serial', 'Serial number', 100), field('location', 'Location', 100), notes];
 const bulletin = [field('content', 'Bulletin', 1000, true)];
 const charName = table => "TRIM(CONCAT_WS(' ', JSON_UNQUOTE(JSON_EXTRACT(" + table +
     ".charinfo,'$.firstname')), JSON_UNQUOTE(JSON_EXTRACT(" + table + ".charinfo,'$.lastname'))))";

@@ -23,6 +23,7 @@ function activeKey(){
     return paired;
 }
 const gameConfigured = () => gameMode && Boolean(activeKey());
+const siteKey = () => gameConfigured() ? require('./channel').deriveKey(activeKey()) : null;
 function bridgeOnly(req, res, next) {
     if (!gameConfigured()) return res.status(503).json({ message:'Game sync is not configured.' });
     const provided=/^Bearer ([!-~]{32,256})$/.exec(req.get('Authorization')||'');
@@ -38,6 +39,8 @@ async function claim(destination, limit) {
         const [jobs] = await conn.query(`SELECT d.event_id,d.attempts,e.payload
             FROM pd_delivery d JOIN pd_decisions e ON e.event_id=d.event_id
             WHERE d.destination=? AND d.state='pending' AND d.due_ms<=?
+              AND (d.destination<>'discord' OR NOT EXISTS (SELECT 1 FROM pd_delivery n
+                  WHERE n.event_id=d.event_id AND n.destination='native' AND n.state<>'sent'))
             ORDER BY e.seq_no LIMIT ? FOR UPDATE`, [destination, now, limit]);
         for (const job of jobs) {
             await conn.query(`UPDATE pd_delivery SET attempts=attempts+1, due_ms=?
@@ -76,13 +79,14 @@ async function acknowledge({id,ok,code}) {
 function worker() {
     let timer, active, stopped = false;
     async function run() {
-        for (const destination of ['discord']) {
+        for (const destination of (require('./workspace').native ? ['native','discord'] : ['discord'])) {
             for (let i=0; i<10 && !stopped; i++) {
                 const [job] = await claim(destination, 1);
                 if (!job) break;
                 let issue;
                 try {
-                    await discord.notify(job.event);
+                    if (destination==='native') await require('./native').send(job.event);
+                    else await discord.notify(job.event);
                 } catch (error) {
                     issue = /^discord_(?:unconfigured|\d{3})$/.test(error.code) ? error.code : destination + '_unavailable';
                 }
@@ -100,4 +104,4 @@ function worker() {
     };
     return { wake, async stop() { stopped = true; clearTimeout(timer); await active; } };
 }
-module.exports = { loadPairing,bridgeOnly, gameConfigured, pull, acknowledge, worker, claim, finish };
+module.exports = { loadPairing,bridgeOnly, gameConfigured, siteKey, pull, acknowledge, worker, claim, finish };

@@ -41,4 +41,33 @@ async function notify(event) {
     await response.body?.cancel();
     if (!response.ok) throw Object.assign(new Error(), {code:'discord_' + response.status});
 }
-module.exports = { announcement, configured, notify };
+// Read the effective permissions without sending a test message.
+async function channelReady() {
+    if (!configured()) return 'unconfigured';
+    async function read(path) {
+        const response = await fetch('https://discord.com/api/v10' + path, {
+            redirect:'error', signal:AbortSignal.timeout(6000), headers:{Authorization:'Bot ' + botToken()}
+        });
+        if (!response.ok) throw new Error('Discord unavailable');
+        return response.json();
+    }
+    try {
+        const bot = await read('/users/@me');
+        const [member,roles,target] = await Promise.all([
+            read('/guilds/'+guild()+'/members/'+bot.id), read('/guilds/'+guild()+'/roles'), read('/channels/'+channel)
+        ]);
+        if (target.guild_id!==guild() || ![0,5].includes(target.type)) return 'channel mismatch';
+        const active = id => member.roles.includes(id);
+        let permissions=roles.filter(r=>r.id===guild() || active(r.id))
+            .reduce((v,r)=>v | BigInt(r.permissions),0n);
+        if (permissions & 8n) return 'ready';
+        for(const applies of [o=>o.id===guild(),o=>o.type===0 && active(o.id),o=>o.type===1 && o.id===bot.id]) {
+            const matches=target.permission_overwrites.filter(applies);
+            permissions &= ~matches.reduce((v,o)=>v | BigInt(o.deny),0n);
+            permissions |= matches.reduce((v,o)=>v | BigInt(o.allow),0n);
+        }
+        const required=1024n | 2048n | 16384n;
+        return (permissions & required)===required ? 'ready' : 'missing channel permissions';
+    } catch { return 'unverified'; }
+}
+module.exports = { announcement, configured, notify, channelReady };

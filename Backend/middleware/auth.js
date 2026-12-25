@@ -1,7 +1,7 @@
 const { sessions } = require('../auth/sessions');
 
 function bearer(req) {
-    return /^Bearer ([\w-]{43})$/i.exec(req.get('Authorization') || '')?.[1];
+    return /^Bearer ([\w-]{43}|[\w-]{1,128}\.[\w-]{1,1024}\.[\w-]{43})$/i.exec(req.get('Authorization') || '')?.[1];
 }
 
 // The rate limiter only needs a verified account key, never a Discord lookup.

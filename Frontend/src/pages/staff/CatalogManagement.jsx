@@ -1,4 +1,4 @@
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 import React, { useState, useEffect, useCallback } from 'react';
 import DialogPortal from '../../components/DialogPortal';
 import { ShoppingBag, Plus, Trash2, Edit3, Image as ImageIcon, Coins, Search, Tag, Check, AlertCircle, X, Upload, Loader2, IndianRupee } from 'lucide-react';
@@ -53,7 +53,7 @@ const CatalogManagement = () => {
     const fetchCatalog = useCallback(async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${apiUrl}/api/catalog?t=${Date.now()}`);
+            const res = await authFetch(`${apiUrl}/api/catalog?t=${Date.now()}`);
             if (res.ok) {
                 const data = await res.json();
                 setItems(Array.isArray(data) ? data : []);
@@ -167,7 +167,7 @@ const CatalogManagement = () => {
             // Step 1: Upload image to Cloudinary if local file chosen
             if (selectedFile) {
                 setUploadingStatus('Uploading image to Cloudinary...');
-                const uploadRes = await fetch(`${apiUrl}/api/catalog/upload`, {
+                const uploadRes = await authFetch(`${apiUrl}/api/catalog/upload`, {
                     method: 'POST',
                     signal: AbortSignal.timeout(75000),
                     headers: {
@@ -200,7 +200,7 @@ const CatalogManagement = () => {
                 image_url: finalImageUrl
             };
 
-            const res = await fetch(url, {
+            const res = await authFetch(url, {
                 method, signal: AbortSignal.timeout(75000),
                 headers: {
                     'Content-Type': 'application/json',
@@ -235,7 +235,7 @@ const CatalogManagement = () => {
         setSubmitting(true);
         try {
             const token = getAuthToken();
-            const res = await fetch(`${apiUrl}/api/catalog/${id}`, {
+            const res = await authFetch(`${apiUrl}/api/catalog/${id}`, {
                 method: 'DELETE', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Authorization': `Bearer ${token}`

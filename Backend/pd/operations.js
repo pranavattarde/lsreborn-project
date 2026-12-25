@@ -104,7 +104,7 @@ function officer(ctx,discordId){
     const target=ctx.officers.find(o=>o.discordId===discordId&&o.callsign);
     requireThat(target,'Choose an active officer. Refresh to see current assignments.');
     requireThat(!ctx.pending.some(e=>e.discordId===discordId),'This officer has a pending game update.');
-    requireThat(websiteOnly || !delivery.gameConfigured() || target.citizenId,'Link this officer to FiveM before managing their records.');
+    requireThat(websiteOnly || require('./workspace').native || !delivery.gameConfigured() || target.citizenId,'Link this officer to FiveM before managing their records.');
     return target;
 }
 async function duty(ctx,actorId,body){
@@ -176,7 +176,7 @@ async function review(ctx,actorId,body,key){
             'End the current shift before approving leave.');
     }else if(approve){
         const target=movements.includes(item.type)?validateTarget(ctx,o,item):{};
-        await storage.change(ctx,{actorId,subject:item.discordId,action:item.type==='appeal'?'overturn':'transfer',
+        await storage.change(ctx,{actorId,snapshot:ctx.snapshot,subject:item.discordId,action:item.type==='appeal'?'overturn':'transfer',
             body:{...target,expectedCallsign:item.expectedCallsign,expectedStrikes:item.expectedStrikes,reason:item.decisionReason}});
     }
     await resolve(conn,item);
@@ -211,7 +211,10 @@ function stop(){clearInterval(timer);timer=null;}
 function routes(router){
     router.get('/operations',async(req,res)=>res.json(await overview(req.user.id)));
     const handle=fn=>async(req,res)=>{
+        const snapshot=fn===review && req.body.decision==='approve' && require('./workspace').native
+            ? await require('./native').snapshot() : null;
         const message=await storage.locked(async ctx=>{
+            ctx.snapshot=snapshot;
             const result=await fn(ctx,req.user.id,req.body,req.params.id);
             await recordAudit(ctx.conn,req.user.id,'PD '+(websiteOnly?'test ':'')+fn.name+' '+(req.params.id||req.body.discordId||''));
             return result;

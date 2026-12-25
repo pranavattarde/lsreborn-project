@@ -2,7 +2,7 @@
 // installed Chromium (npx playwright install chromium) or local Google Chrome.
 // All requests are intercepted. Only the compiled dist directory and these
 // fixtures are used. No application server or database credentials are needed.
-// Build with VITE_PD_GAME_READER=true to exercise the read-only feed instead.
+// Build with VITE_PD_GAME_READER=true to exercise live read/write controls.
 const {chromium}=require('playwright')
 const {catalog}=require('../../Backend/pd/mdt/catalog.js')
 const structure=require('../../Backend/pd/structure.json')
@@ -10,7 +10,7 @@ const assert=require('node:assert/strict')
 const path=require('node:path')
 const fs=require('node:fs')
 ;(async()=>{
- const root=path.resolve(__dirname,'../dist')
+ const root=process.env.PD_QA_DIST?path.resolve(process.env.PD_QA_DIST):path.resolve(__dirname,'../dist')
  if(!fs.existsSync(path.join(root,'index.html')))throw Error('Build the frontend before running PD checks.')
  const options={headless:true,args:['--disable-gpu','--disable-extensions','--mute-audio']}
  const b=await chromium.launch(options).catch(()=>chromium.launch({...options,channel:'chrome'}))
@@ -19,6 +19,7 @@ const fs=require('node:fs')
  p.setDefaultTimeout(15000)
  const origin='http://127.0.0.1:4780',base=origin+'/pd',errors=[],external=[],writes=[]
  let disconnected=true,deny=false,notLead=false,mdtDenied=false,reader=false,feedDown=false
+ let writable=false,online=true,conflict=false
  const slots=structure.map(s=>({...s,state:s.callsign?'available':'reserved',officer:null}))
  const officer={icName:'Test Officer',badge:1017,discordId:'100000000000000011',citizenId:'CIT_TEST11',strikes:1,sex:'M'}
  slots[0]={...slots[0],state:'occupied',officer}
@@ -26,9 +27,9 @@ const fs=require('node:fs')
  for(const [i,name] of [[4,'Demo Officer A'],[6,'Demo Officer B'],[7,'Demo Officer C'],[11,'Demo Officer D'],[12,'Demo Officer E']]) slots[i]={...slots[i],state:'occupied',officer:{...officer,icName:name,badge:1020+i,discordId:i===11?'100000000000000099':'1000000000000000'+String(i).padStart(2,'0'),strikes:i%3}}
  const record={id:'42',title:'Test report',subtitle:'Officer',status:'active',updatedAt:new Date().toISOString(),version:'abc',details:[{label:'Narrative',value:'Report details'}],values:{title:'Test report'}}
  const game={sheet:true,game:true,discord:true,rosterReady:true,pending:0}
- const position={id:1,department:'LSPD',callsign:'100',rank:'Officer',icName:'',badge:'',units:[],status:''}
+ const position={id:1,revision:10,department:'LSPD',callsign:'100',rank:'Officer',icName:'',badge:'',units:[],status:''}
  const positions=[position,{...position,id:2,callsign:'101',status:'Reserved'},
-  {...position,id:3,department:'BCSO',callsign:'102',icName:'Test Deputy',badge:'417',units:['MPU']}]
+  {...position,id:3,department:'BCSO',callsign:'102',icName:'Test Deputy',badge:'1047',units:['MPU'],managed:true}]
  const characters=[{icName:'Test Character',callsign:'100',rank:'Cadet',job:'police',badge:'310'}]
  const user={id:'100000000000000099',username:'Officer',roles:[],isPDLead:true,isPDManagement:true,inGuild:true}
  p.on('pageerror',e=>{console.log('ERROR',e.message);errors.push(e.message)})
@@ -45,20 +46,30 @@ const fs=require('node:fs')
    assert.equal(req.headers().authorization,'Bearer test-only')
    if(deny)return json({message:'Access lost'},403)
    if(f==='/api/pd/workspace')return json({workspace:'live'})
-   if(req.method()!=='GET'){writes.push({f,method:req.method(),body:req.postDataJSON()});return json(f.includes('/mdt')?record:{message:'Saved successfully'})}
+   if(req.method()!=='GET'){
+    const body=req.postDataJSON()
+    writes.push({f,method:req.method(),body})
+    if(f==='/api/pd/game-roster/1'){
+     if(conflict)return json({message:'Position changed'},409)
+     const {icName,badge,status,units}=body
+     Object.assign(position,{icName,badge,status,units,revision:position.revision+1})
+    }
+    return json(f.includes('/mdt')?record:{message:'Saved successfully'})
+   }
    if(f.startsWith('/api/pd-feed/')){
     assert.equal(u.origin,origin)
     reader=true
-    if(f==='/api/pd-feed/mdt')return json({mode:'department-read',configured:true,writable:false,modules:catalog(['General'])})
+    if(f==='/api/pd-feed/mdt')return json({mode:writable?'department-edit':'department-read',configured:true,writable,modules:catalog(['General'])})
     if(f==='/api/pd-feed/mdt/reports/42')return json(record)
     if(f.startsWith('/api/pd-feed/mdt/'))return json({items:[record],page:1,hasMore:false})
-    if(f==='/api/pd-feed/game-roster')return feedDown?json({message:'Roster unavailable'},503):
-      json({positions,characters,updatedAt:new Date().toISOString()})
    }
+   if(f==='/api/pd/game-roster')return feedDown?json({message:'Roster unavailable'},503):
+      json({positions,characters,writable,updatedAt:new Date().toISOString()})
    if(reader&&f==='/api/pd/state')return json({
-    slots:[slots[2],...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
+    slots:[{...position,row:5,state:'available',officer:null},slots[2],...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
       ...slots[2],department:'BCSO',row,officer:{icName,strikes:0}
-    }))],applications:[],history:[],sync:{...game,game:false,websiteOnly:false}
+    }))],applications:[{id:20,discordId:'200000000000000001',icName:'Test Applicant',submittedAt:new Date().toISOString()}],
+    history:[],sync:{...game,game:false,websiteOnly:false,nativeRoster:writable,rosterReady:online,bridge:{online}}
    })
    if(reader&&f==='/api/pd/records')return json({version:1,tabs:[]})
    if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
@@ -113,7 +124,71 @@ const fs=require('node:fs')
   feedDown=false;await btn('Retry');await rows.first().waitFor()
   assert.equal(await rows.count(),3)
   assert.deepEqual(errors,[]);assert.deepEqual(writes,[])
+  assert.equal(await rows.getByRole('button').count(),0)
   console.log('PD read-only feed checks passed.')
+
+  writable=true
+  await btn('Refresh roster');await btn('Edit FiveM position 100')
+  const form=p.locator('.pd-form')
+  const input=name=>form.getByLabel(name,{exact:false})
+  await input('IC name').fill('Test Recruit');await input('Permanent badge').fill('1014')
+  await input('Units').fill('MPU, HEAT');await input('Reason for change').fill('Roster fixture')
+  assert.equal(await form.getByRole('button',{name:'Save to FiveM'}).isDisabled(),true)
+  await input('Permanent badge').fill('1020');await input('Units').fill('MPU, mpu')
+  assert.equal(await form.getByRole('button',{name:'Save to FiveM'}).isDisabled(),true)
+  await input('Units').fill('MPU, HEAT')
+  await shot('PD-Edit-position-320');await btn('Save to FiveM');await p.getByText('Test Recruit',{exact:true}).waitFor()
+  assert.deepEqual(writes.at(-1),{method:'POST',f:'/api/pd/game-roster/1',body:{
+    workspace:'live',revision:10,icName:'Test Recruit',badge:'1020',status:'Active',units:['MPU','HEAT'],reason:'Roster fixture'
+  }})
+  await btn('Edit FiveM position 102')
+  assert.equal(await input('IC name').isEditable(),false)
+  assert.equal(await input('Permanent badge').isEditable(),false)
+  assert.equal(await form.getByText('Clear position').count(),0)
+  await input('Service status').fill('Leave');await input('Reason for change').fill('Approved leave')
+  await btn('Save to FiveM');await form.waitFor({state:'detached'})
+  assert.equal(writes.at(-1).body.icName,'Test Deputy');assert.equal(writes.at(-1).body.badge,'1047')
+  assert.equal(writes.at(-1).body.status,'Leave')
+  await btn('Edit FiveM position 100')
+  assert.equal(await input('Permanent badge').isEditable(),false)
+  await btn('Clear position')
+  await input('Reason for change').fill('Remove fixture')
+  assert.equal(await form.getByRole('button',{name:'Confirm removal'}).isDisabled(),true)
+  await form.getByRole('checkbox').check();await btn('Confirm removal');await form.waitFor({state:'detached'})
+  assert.deepEqual(writes.at(-1).body,{workspace:'live',revision:11,icName:'',badge:'',status:'',units:[],reason:'Remove fixture'})
+  await btn('Edit FiveM position 100');await input('IC name').fill('Test Recruit')
+  await input('Permanent badge').fill('1020');await input('Reason for change').fill('Stale copy')
+  conflict=true;await btn('Save to FiveM');await p.getByText('Position changed').waitFor()
+  assert.equal(await form.getByRole('button',{name:'Save to FiveM'}).isDisabled(),true)
+  conflict=false;await btn('Reload roster');await rows.first().waitFor()
+  await btn('Police characters 1');assert.equal(await rows.getByRole('button').count(),0)
+  await btn('Website records');await btn('Officers')
+  assert.equal(await rows.getByText(/Edit officer|Assign officer|Status & units/).count(),0)
+  await p.setViewportSize({width:1366,height:830})
+  await tab('management');await p.getByText('Record result').click()
+  const select=(i,key)=>form.locator('select').nth(i).selectOption(key)
+  await select(0,'appoint');await select(1,'LSPD');await select(2,'Officer');await select(3,'100');await select(4,'F')
+  assert.equal(await input('FiveM citizen ID').count(),0)
+  await btn('Review action');await p.getByText(/After FiveM confirms/).waitFor();await btn('Appoint')
+  await p.waitForSelector('.pd-confirmation')
+  assert.deepEqual(writes.at(-1),{method:'POST',f:'/api/pd/interviews/20',body:{
+    workspace:'live',outcome:'appoint',department:'LSPD',rank:'Officer',callsign:'100',sex:'F'
+  }})
+  online=false;await btn('Refresh management records');await p.getByText('Record result').click()
+  assert.equal(await form.locator('option[value="appoint"]').isDisabled(),true)
+  await select(0,'decline');await form.locator('textarea').fill('Test decline');await btn('Review action')
+  await btn('Decline');await p.waitForSelector('.pd-confirmation')
+  assert.deepEqual(writes.at(-1).body,{workspace:'live',outcome:'decline',reason:'Test decline'})
+  await tab('mdt');await click('.pd-results button');await btn('Edit record')
+  await form.locator('textarea').fill('Test addendum');await btn('Save to MDT');await p.waitForSelector('.pd-confirmation')
+  assert.equal(writes.at(-1).method,'PATCH');assert.equal(writes.at(-1).f,'/api/pd/mdt/reports/42')
+  assert.equal(writes.at(-1).body.version,record.version)
+  await btn('Close');await btn('New record')
+  await form.locator('input').fill('New test report');await form.locator('textarea').fill('Narrative')
+  await select(0,'Incident Report');await select(1,'General');await btn('Save to MDT');await p.waitForSelector('.pd-confirmation')
+  assert.equal(writes.at(-1).method,'POST');assert.equal(writes.at(-1).f,'/api/pd/mdt/reports')
+  assert.deepEqual(errors,[]);assert.equal(writes.length,8)
+  console.log('PD live roster, interviews and MDT checks passed. Simulated writes',writes.length)
   return
  }
  await p.waitForSelector('.pd-offline')

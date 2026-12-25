@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Card from '../../components/Card';
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 import ServerModeControl from './ServerModeControl';
 
 const SettingsPanel = ({ user }) => {
@@ -21,7 +21,7 @@ const SettingsPanel = ({ user }) => {
     const fetchSettings = async signal => {
         setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings?t=${Date.now()}`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings?t=${Date.now()}`, {
                 headers: { 'Authorization': `Bearer ${getAuthToken()}` },
                 signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(75000)]) : AbortSignal.timeout(75000)
             });
@@ -46,7 +46,7 @@ const SettingsPanel = ({ user }) => {
         if (saving || (formName === 'whitelist' && whitelistLocked)) return;
         setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -72,7 +72,7 @@ const SettingsPanel = ({ user }) => {
         if (saving || whitelistLocked) return;
         setSaving(true);
         try {
-            const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
+            const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/whitelist/switch`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

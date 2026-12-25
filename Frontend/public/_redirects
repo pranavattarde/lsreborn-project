@@ -1,1 +1,4 @@
+/api/auth/exchange https://lsreborn-backend.onrender.com/api/auth/exchange 200
+/api/auth/refresh https://lsreborn-backend.onrender.com/api/auth/refresh 200
+/api/auth/logout https://lsreborn-backend.onrender.com/api/auth/logout 200
 /* /index.html 200

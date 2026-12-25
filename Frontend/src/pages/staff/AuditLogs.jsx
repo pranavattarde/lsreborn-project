@@ -2,7 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import Card from '../../components/Card';
 import { Search } from 'lucide-react';
 
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 
 const AuditLogs = () => {
     const [logs, setLogs] = useState([]);
@@ -13,7 +13,7 @@ const AuditLogs = () => {
         const { signal } = controller;
         async function load() {
             try {
-                const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/management/audit', {
+                const res = await authFetch((import.meta.env.VITE_API_URL || '') + '/api/management/audit', {
                     headers: { Authorization: 'Bearer ' + getAuthToken() }, signal
                 });
                 if (!res.ok) throw new Error();

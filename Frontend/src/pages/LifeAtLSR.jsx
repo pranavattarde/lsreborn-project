@@ -1,4 +1,4 @@
-import { getAuthToken } from '../auth';
+import { authFetch, getAuthToken } from '../auth';
 import React, { useState, useEffect, useCallback } from 'react';
 import DialogPortal from '../components/DialogPortal';
 import { Tv, Radio, Play, RefreshCw, ExternalLink, X, Search, Sparkles, Video, Plus, Trash2, Pin, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
@@ -34,7 +34,7 @@ const LifeAtLSR = ({ user }) => {
     const fetchLiveStreams = useCallback(async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${apiUrl}/api/streams?t=${Date.now()}`);
+            const res = await authFetch(`${apiUrl}/api/streams?t=${Date.now()}`);
             if (!res.ok) throw new Error();
             const data = await res.json();
             setFeedError(data.discoveryUnavailable ? 'Live discovery is temporarily unavailable.' :
@@ -63,7 +63,7 @@ const LifeAtLSR = ({ user }) => {
 
         try {
             const token = getAuthToken();
-            const res = await fetch(`${apiUrl}/api/streams/pin`, {
+            const res = await authFetch(`${apiUrl}/api/streams/pin`, {
                 method: 'POST', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Content-Type': 'application/json',
@@ -91,7 +91,7 @@ const LifeAtLSR = ({ user }) => {
         e.stopPropagation();
         try {
             const token = getAuthToken();
-            const res = await fetch(`${apiUrl}/api/streams/pin/${videoId}`, {
+            const res = await authFetch(`${apiUrl}/api/streams/pin/${videoId}`, {
                 method: 'DELETE', signal: AbortSignal.timeout(75000),
                 headers: {
                     'Authorization': `Bearer ${token}`

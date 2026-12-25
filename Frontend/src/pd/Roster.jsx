@@ -12,24 +12,30 @@ const states = { available: 'Available', occupied: 'Occupied', pending: 'Pending
 
 export function Connections({ sync }) {
   const { gameReader } = useContext(PDContext);
+  const native = sync.nativeRoster === true;
   if (sync.websiteOnly) return sync.rosterReady ? null :
     <p className="pd-warning" role="status">The department roster is awaiting its first import.</p>;
   return <div className="pd-connections">
     <div>
       <span className="pd-eyebrow">Integrations</span>
       {sync.backup && <span data-ready="true"><Check size={14} />Google backup <small>Enabled</small></span>}
-      {Object.entries(serviceNames).filter(([key]) => key !== 'government' || sync.government).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
+      {native && <span data-ready={!!sync.bridge?.online}>
+        {sync.bridge?.online ? <Check size={14} /> : <CircleAlert size={14} />}FiveM roster
+        <small>{sync.bridge?.online ? 'Connected' : 'Offline'}</small>
+      </span>}
+      {Object.entries(serviceNames).filter(([key]) => key === 'game' ? !native : key !== 'government' || sync.government).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
         {sync[key] ? <Check size={14} /> : <CircleAlert size={14} />}{gameReader && key === 'game' ? 'FiveM writes' : name}
         <small>{sync[key] ? 'Configured' : key === 'game' ? (gameReader ? 'Off' : 'Sync off') : 'Not configured'}</small>
       </span>)}
     </div>
-    {sync.bridge && !sync.bridge.online && <p role="status">{gameReader
+    {native && !sync.bridge?.online && <p role="status">Appointments are paused until the FiveM roster reconnects. You can still decline interviews.</p>}
+    {!native && sync.bridge && !sync.bridge.online && <p role="status">{gameReader
       ? 'The FiveM write connection is unavailable. Website assignments are paused.'
       : sync.bridge.issue
       ? 'FiveM roster needs attention. Check the job, grade and callsign mappings on the server.'
       : sync.bridge.last ? 'FiveM is offline. These are the last saved records.' : 'Waiting for the first FiveM roster. Assignments are paused until it arrives.'}</p>}
-    {sync.bridge?.online && <p role="status">{gameReader ? 'Last FiveM write connection check' : 'Last FiveM update'} · {new Date(sync.bridge.last).toLocaleString()}</p>}
-    {!sync.rosterReady && <p role="status">Import the department roster to enable personnel changes.</p>}
+    {sync.bridge?.online && sync.bridge.last && <p role="status">{native ? 'Last FiveM roster update' : gameReader ? 'Last FiveM write connection check' : 'Last FiveM update'} · {new Date(sync.bridge.last).toLocaleString()}</p>}
+    {!native && !sync.rosterReady && <p role="status">Import the department roster to enable personnel changes.</p>}
     {!!sync.pending && <p role="status">{sync.pending} pending updates. Check activity in Management before repeating a change.</p>}
   </div>;
 }
@@ -104,11 +110,11 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
             <td data-title="Strikes">{person && !placeholder ? <span className="pd-strikes" data-level={person.strikes}>{person.strikes}/3</span> : '—'}</td>
             <td data-title="Status"><div><span className="pd-state">{status}</span>{person && service && <small>{service}</small>}</div></td>
             <td>{own ? <small>Your record</small> : <div className="pd-rec-actions">
-              {editOfficer && (!sync.bridge || sync.bridge.online) && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
+              {!sync.nativeRoster && editOfficer && (!sync.bridge || sync.bridge.online) && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
                 onClick={() => editOfficer(slot)} title={slot.department + ' · ' + slot.callsign}>
                 {gameLink ? 'Link FiveM' : placeholder ? 'Review placeholder' : person ? 'Edit officer' : 'Assign officer'}
               </button>}
-              {edit && person?.badge && person.icName && (manage || link) &&
+              {!sync.nativeRoster && edit && person?.badge && person.icName && (manage || link) &&
                 <button type="button" className="pd-link" disabled={!sync.rosterReady}
                   aria-label={'Edit status and units for ' + person.icName} onClick={() => edit(slot)}>
                   {slot.department === 'SASP' ? 'Status' : 'Status & units'}
@@ -149,11 +155,13 @@ export default function Roster() {
       setSource(next);
     }} />}
     {loading && <Status label={live ? 'Loading FiveM records' : 'Loading the roster'} />}
-    {!live && <Success message={message} />}
+    <Success message={message} />
     <Problem error={error} retry={refresh} />
-    {live && data && <GameRoster key={source} source={source} data={data} />}
+    {live && data && <GameRoster key={source} source={source} data={data} success={success} />}
     {!live && data && <>
-      {gameReader && <p className="pd-caption">Website roster and department history. FiveM positions and police characters are listed separately.</p>}
+      {gameReader && <p className="pd-caption">{data.sync.nativeRoster
+        ? 'Website backup and department history. Edit positions in FiveM positions and record new appointments in Management.'
+        : 'Website roster and department history. FiveM positions and police characters are listed separately.'}</p>}
       <Connections sync={data.sync} />
       {data.sync.rosterReady && typeof data.sync.websiteOnly === 'boolean'
         ? <Records refreshRoster={success}>{edit => <Positions slots={data.slots} sync={data.sync} edit={edit} filters={filters} setFilters={setFilters}

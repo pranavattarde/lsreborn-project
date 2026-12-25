@@ -41,8 +41,10 @@ export default function MDT() {
     {local && <p className="pd-mdt-note"><Database size={18} aria-hidden />
       PD managers share these MDT records on the website. MDT changes stay here and won’t be sent to FiveM or Discord.
     </p>}
-    {data?.mode === 'department-read' && <p className="pd-mdt-note"><Database size={18} aria-hidden />
-      Live FiveM records for PD management. Only department reports are visible here. Make changes in the in-game MDT.
+    {['department-read', 'department-edit'].includes(data?.mode) && <p className="pd-mdt-note"><Database size={18} aria-hidden />
+      {data.writable
+        ? 'Changes save to the live FiveM MDT under your PD management account. Only department reports are visible here.'
+        : 'Live FiveM records for PD management. Only department reports are visible here. Make changes in the in-game MDT.'}
     </p>}
     {loading && <Status label="Checking the MDT connection" />}
     <Problem error={error} retry={refresh} />
@@ -140,7 +142,7 @@ function Records({ module, writable, local }) {
     </>}
     {dialog && <RecordDialog path={path} module={module} dialog={dialog} edit={edit} local={local}
       close={() => setDialog(null)} onSave={next => {
-        if (local && dialog.mode === 'create') {
+        if (dialog.mode === 'create') {
           setSearch(''); filter('');
         } else if (local && data?.items.length === 1 && next.archived !== archived && page > 1) setPage(page - 1);
         refresh();
@@ -263,11 +265,12 @@ function ArchiveRecord({ record, endpoint, save, reload, command }) {
 }
 
 function Editor({ module, record, endpoint, close, cancel, saved, reload, local }) {
+  const { gameReader } = useContext(PDContext);
   const fields = record ? module.editFields : module.createFields;
   const { submit, error, pending } = useCommand();
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(f => [f.key, record?.values?.[f.key] ?? ''])));
   const [discarding, setDiscarding] = useState(false);
-  const conflict = error?.code === 'conflict' && record;
+  const conflict = (error?.code === 'conflict' || error?.status === 409) && record;
   const changed = fields.some(f => values[f.key] !== (record?.values?.[f.key] ?? ''));
   function save(event) {
     event.preventDefault();
@@ -278,6 +281,7 @@ function Editor({ module, record, endpoint, close, cancel, saved, reload, local 
     onClose={() => changed ? setDiscarding(true) : close()} pending={pending}>
     <form onSubmit={save} className="pd-form" autoComplete="off">
       {local && <p className="pd-caption">Use in-character details only. Keep real personal information out of the MDT.</p>}
+      {gameReader && <p className="pd-caption">Saving updates the live FiveM MDT. Review the details before confirming.</p>}
       {fields.map(field => {
         const props = {
           value: values[field.key], required: field.required, disabled: pending,

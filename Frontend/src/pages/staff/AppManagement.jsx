@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getAuthToken } from '../../auth';
+import { authFetch, getAuthToken } from '../../auth';
 import { ReviewAnswers } from '../../components/AIQualityHUD';
 import { answerLabels } from '../answerLabels';
 import Card from '../../components/Card';
@@ -27,7 +27,7 @@ const AppManagement = () => {
         setIsLoading(true);
         const token = getAuthToken();
         try {
-            const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/applications`, {
+            const response = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/applications`, {
                 headers: { 'Authorization': `Bearer ${token}` }
             });
             if (response.ok) {
@@ -70,7 +70,7 @@ const AppManagement = () => {
 
         setSaving(true);
         try {
-            const response = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/applications/${selectedApp.id}`, {
+            const response = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/applications/${selectedApp.id}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
