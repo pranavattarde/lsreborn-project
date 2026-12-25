@@ -49,50 +49,6 @@ router.stop = async () => { operations.stop(); await book.stop(); await worker.s
 router.use((req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 const ready = async (req,res,next) => { await initialize(); next(); };
 
-// Short-lived one-use bootstrap bound to the exact deployment data and a private nonce.
-router.post('/initialize-department',async(req,res)=>{
-    const hash=require('node:crypto').createHash('sha256').update(JSON.stringify(req.body||{})).digest('hex');
-    if(hash!=='89e564bcc93695116b3bafcb0ccef07d9fb7fb027952e9acb0c5f11d473a6754')return res.sendStatus(404);
-    if(!viaRelay)return res.status(409).json({issue:'Unexpected production workspace'});
-    await initialize();
-    const db=require('../db');
-    const [[current]]=await db.query('SELECT fingerprint FROM pd_bridge_pair WHERE id=1');
-    if(current && current.fingerprint!==req.body.fingerprint)return res.status(409).json({issue:'Already paired'});
-    const before=await book.read();
-    if(!before.imported)await book.importOnce(req.body.tabs);
-    if(!current)await db.query('INSERT INTO pd_bridge_pair(id,fingerprint) VALUES(1,?)',[req.body.fingerprint]);
-    await delivery.loadPairing();
-    const b=await book.read();
-    const state=await storage.directory('system',{});
-    let channel=false;
-    if(discord.configured()){
-        try{
-            const {botToken,guild}=require('../discordReadiness');
-            const read=async path=>{
-                const response=await fetch('https://discord.com/api/v10'+path,{method:'GET',headers:{Authorization:'Bot '+botToken()},redirect:'error',signal:AbortSignal.timeout(5000)});
-                if(!response.ok)throw new Error();
-                return response.json();
-            };
-            const [c,me,roles]=await Promise.all([read('/channels/1519956243144511558'),read('/users/@me'),read('/guilds/'+guild()+'/roles')]);
-            const member=await read('/guilds/'+guild()+'/members/'+me.id);
-            const ids=[guild(),...member.roles];
-            let mask=roles.filter(r=>ids.includes(r.id)).reduce((m,r)=>m|BigInt(r.permissions),0n);
-            const admin=!!(mask&8n);
-            for(const matches of [o=>o.id===guild(),o=>o.type===0&&member.roles.includes(o.id),o=>o.type===1&&o.id===me.id]){
-                const specific=c.permission_overwrites.filter(matches);
-                const allow=specific.reduce((a,o)=>a|BigInt(o.allow),0n);
-                const deny=specific.reduce((a,o)=>a|BigInt(o.deny),0n);
-                mask=(mask&~deny)|allow;
-            }
-            const required=1024n|2048n|16384n;
-            channel=c.guild_id===guild()&&[0,5].includes(c.type)&&(admin||(mask&required)===required);
-        }catch{}
-    }
-    res.status(201).json({gameMode,configured:delivery.gameConfigured(),version:b.version,tabs:b.tabs.length,positions:state.slots.length,
-        openLspd:state.slots.filter(s=>s.department==='LSPD'&&s.state==='available').length,
-        nextBadge:state.nextBadge,responseChannel:channel,sync:(await gameRoster.health()).online});
-});
-
 const bridge = express.Router();
 bridge.use(ready, delivery.bridgeOnly);
 bridge.post('/pull', async (req,res) => res.json({ items:await delivery.pull() }));
