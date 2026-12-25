@@ -57,7 +57,8 @@ async function exerciseRoutes(t, engine, env) {
     });
     const users = {
         admin: account('1', { isAdmin: true }), reviewer: account('2', { isStaff: true }),
-        citizen: account('3', { isWhitelisted: true, isAllowlisted: false }), lead: account('4', { isPDLead: true }),
+        citizen: account('3', { isWhitelisted: true, isAllowlisted: false }),
+        lead: account('4', { isPDLead: true, isPDManagement: true, canManagePD: true }),
         applicant: account('5', { isWhitelisted: false, isAllowlisted: false }), quiz: account('6'), retry: account('7'),
         premium: account('8', { isWhitelisted: true, roles: ['102'] }),
         allowlisted: account('9', { isAllowlisted: true, isWhitelisted: false }),
@@ -147,7 +148,7 @@ async function exerciseRoutes(t, engine, env) {
             originality: {backstory:{words:1,aiStyle:0,overlap:100}}
         };
     }
-    const toggle = (formName, isOpen) => expect(200, 'management/settings/toggle', 'admin', { formName, isOpen });
+    const toggle = (formName, isOpen) => expect(200, 'management/settings/toggle', formName === 'pd' ? 'lead' : 'admin', { formName, isOpen });
     const setWhitelistType = type => expect(200, 'management/settings/whitelist/switch', 'admin', { type });
     const modePath = 'management/settings/server-mode';
     const setServerMode = serverMode => expect(200, modePath, 'admin', { serverMode });
@@ -158,8 +159,11 @@ async function exerciseRoutes(t, engine, env) {
         });
         const settings = await expect(200, 'forms/all-status', 'applicant');
         const management = await expect(200, 'management/settings', 'admin');
+        assert.equal(management.some(row => row.form_name === 'pd'), false);
+        const police = await expect(200, 'management/settings', 'lead');
         for (const [name, value] of Object.entries({ whitelist, pd, ems: true, staff: true })) {
-            for (const row of [settings[name], management.find(item => item.form_name === name)]) {
+            const controls = name === 'pd' ? police : management;
+            for (const row of [settings[name], controls.find(item => item.form_name === name)]) {
                 assert.equal(row.is_open, Number(value), name + ' availability');
                 assert.equal(row.type, name === 'whitelist' ? type : 'form', name + ' type');
                 if (name === 'whitelist') {

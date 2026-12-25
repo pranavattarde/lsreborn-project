@@ -28,6 +28,7 @@ function config() {
         guild(), env.STAFF_ROLE_ID?.trim() || '1330603132094386238',
         env.LSR_ADMIN_ROLE_ID?.trim() || '1323071939476066344',
         env.PD_HIGH_COMMAND_ROLE_ID?.trim() || '1333342119569522729',
+        '1585910327227318292', '1409962915091578920',
         env.EMS_HIGH_COMMAND_ROLE_ID?.trim() || '1415224352986759231'
     ];
     if (new Set(ids).size !== ids.length || ids.some(id => !validId(id) || privileged.includes(id))) return null;

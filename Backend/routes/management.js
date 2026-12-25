@@ -11,23 +11,34 @@ const government=require('../government');
 router.initialize = () => initializeAudit(db);
 
 const departments = ['pd', 'ems', 'staff'];
-function canManage(user, department) {
-    return user.isAdmin || (department === 'pd' && user.isPDLead) || (department === 'ems' && user.isEMSLead);
+function canReviewPD(user) {
+    return user.isPDManagement === true || user.isPDHR === true;
+}
+function canReview(user, department) {
+    if (department === 'pd') return canReviewPD(user);
+    return user.isAdmin || (department === 'ems' && user.isEMSLead);
 }
 
-router.use(isAuthenticated);
+router.use((req, res, next) => {
+    // Police records require current guild roles, including after a role removal.
+    const refreshRoles = /^\/pd(?:\/|$)/i.test(req.path) || /^\/(audit|settings)\/?$/i.test(req.path) ||
+        req.body?.formName === 'pd';
+    return isAuthenticated(req, res, next, { refreshRoles });
+});
 router.get('/audit', adminOnly, async (req, res) => {
     const [rows] = await db.query(`SELECT id, actor_id AS user, action_text AS action, created_at AS timestamp
         FROM staff_audit ORDER BY id DESC LIMIT 200`);
-    res.json(rows);
+    res.json(req.user.isPDManagement === true ? rows : rows.filter(row =>
+        !/^(PD |Form pd )/i.test(row.action) || (req.user.isPDHR === true && /^PD application #/i.test(row.action))));
 });
 
 router.get('/settings', async (req, res) => {
-    const { isStaff, isAdmin, isPDLead, isEMSLead } = req.user;
-    if (!(isStaff || isAdmin || isPDLead || isEMSLead)) {
+    const { isStaff, isAdmin, isEMSLead } = req.user;
+    if (!(isStaff || isAdmin || canReviewPD(req.user) || isEMSLead)) {
         return res.status(403).json({ message: 'Staff or department lead access required.' });
     }
-    res.json(await formSettings());
+    const settings = await formSettings();
+    res.json(req.user.isPDManagement === true ? settings : settings.filter(row => row.form_name !== 'pd'));
 });
 
 router.post('/settings/server-mode', adminOnly, async (req, res) => {
@@ -68,7 +79,7 @@ router.post('/settings/toggle', async (req, res) => {
     if (![...departments, 'whitelist'].includes(formName) || ![0, 1, true, false].includes(isOpen)) {
         return res.status(400).json({ message: 'Invalid form or status.' });
     }
-    if (!canManage(req.user, formName)) {
+    if (formName === 'pd' ? req.user.isPDManagement !== true : !canReview(req.user, formName)) {
         return res.status(403).json({ message: 'Insufficient permissions to toggle this form.' });
     }
     const message = `Form ${formName} status updated to ${isOpen ? 'OPEN' : 'CLOSED'}`;
@@ -90,13 +101,13 @@ router.post('/settings/whitelist/switch', adminOnly, async (req, res) => {
 
 // Table names come exclusively from the fixed list above.
 for (const department of departments) {
-    const permitted = (req, res, next) => canManage(req.user, department)
+    const permitted = (req, res, next) => canReview(req.user, department)
         ? next() : res.status(403).json({ message: 'Department access required.' });
 
     router.get('/' + department, permitted, async (req, res) => {
         const [rows] = await db.query(`SELECT * FROM ${department}_applications ORDER BY id DESC`);
         // A test outcome does not consume a real interview or change an application.
-        if (department==='pd' && req.user.isPDManagement && rows.some(row=>row.status==='approved')) {
+        if (department==='pd' && rows.some(row=>row.status==='approved')) {
             try {
                 const [saved]=await db.query('SELECT application_id,payload FROM '+table('decisions')+' WHERE application_id>0');
                 const decisions=new Map(saved.map(row=>[row.application_id,JSON.parse(row.payload).action]));

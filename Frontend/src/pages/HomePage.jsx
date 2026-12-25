@@ -1,6 +1,7 @@
 import { useRef, useLayoutEffect } from 'react'
 import { useFormAvailability } from './useFormAvailability'
 import { mountScene } from '../midnight/scene'
+import { canOpenPD, canReviewDepartments } from '../pd/access'
 
 const invite = import.meta.env.VITE_DISCORD_INVITE || 'https://discord.gg/5C8xvCC66x'
 
@@ -10,7 +11,7 @@ export default function HomePage({ user, navigate, canReview, login, logout }) {
   const applicationLabel = forms?.serverMode === 'whitelisted' && forms.whitelist ? 'Apply for whitelist'
     : forms?.serverMode === 'allowlisted' && (forms.pd || forms.ems || forms.staff) ? 'Department forms'
     : 'Applications'
-  const jobs = user?.isAdmin || user?.isPDLead || user?.isEMSLead
+  const jobs = canReviewDepartments(user)
   const avatar = user?.avatar ? 'https://cdn.discordapp.com/avatars/' + user.id + '/' + user.avatar + '.png' : null
 
   useLayoutEffect(() => mountScene(ref.current), [])
@@ -166,7 +167,7 @@ export default function HomePage({ user, navigate, canReview, login, logout }) {
      <button className="close" aria-label="Close menu"><svg><use href="#cross"/></svg></button>
      <div className="eyebrow"><b className="strokes"></b> LSReborn</div>
      <nav><a href="#landing">Home</a><a href="#city">The city</a><a href="#film">Trailer</a><a href="#crew">The team</a></nav>
-     <div className="services"><a href="/apply">{applicationLabel}</a><a href="/queue">Queue</a><a href="/rules">Rulebook</a><a href="/news">News</a><a href="/store">Store</a><a href="/life-at-lsr">Life at LSR</a>{canReview && <a href="/dashboard">Staff dashboard</a>}{jobs && <a href="/job-dashboard">Department reviews</a>}{user?.inGuild && user.isPDManagement && <a data-police="true" href="/pd">PD portal</a>}<a href={invite}>Discord ↗</a></div>
+     <div className="services"><a href="/apply">{applicationLabel}</a><a href="/queue">Queue</a><a href="/rules">Rulebook</a><a href="/news">News</a><a href="/store">Store</a><a href="/life-at-lsr">Life at LSR</a>{canReview && <a href="/dashboard">Staff dashboard</a>}{jobs && <a href="/job-dashboard">Department reviews</a>}{canOpenPD(user) && <a data-police="true" href="/pd">PD portal</a>}<a href={invite}>Discord ↗</a></div>
      <div className="account-actions">{avatar && <img src={avatar} alt="" />}<span>{user?.username || "Guest"}</span><button type="button" onClick={()=>{ref.current.querySelector("#directory").close(); if(user) logout(); else login()}}>{user ? "Logout" : "Login"}</button></div>
     </dialog>
     <dialog id="roster" aria-label="Full team roster">

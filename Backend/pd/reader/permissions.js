@@ -14,6 +14,7 @@ function permissions(writable, jobs=false) {
         insert: 'operation_id signature actor operation_kind position_id badge reason'
     };
     if (jobs) {
+        scopes.mdt_permission_roles={select:'job grade permissions'};
         scopes.lsr_pd_job_source = {select:'cid player_sign player_badge saved_count saved_grade'};
         const fields='citizenid callsign badge grade previous_grade previous_callsign revision web_version applied_version updated_at';
         scopes.lsr_pd_job_links = {select:fields,insert:fields,update:fields.split(' ').filter(f=>!['citizenid','badge'].includes(f)).join(' ')};

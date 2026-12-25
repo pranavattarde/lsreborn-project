@@ -17,13 +17,14 @@ const badge = value => value ? '#' + String(value).replace(/^#/, '') : '—';
 const plainLabel = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ./-]*$/u;
 
 export function RosterSources({ source, data, onChange }) {
+  const { access } = useContext(PDContext);
   return <nav className="pd-rec-nav pd-roster-sources" aria-label="Roster source">
-    {sources.map(([key, label, Icon]) => <button type="button" key={key} aria-pressed={source === key}
+    {sources.filter(([key]) => key !== 'website' || access.management).map(([key, label, Icon]) => <button type="button" key={key} aria-pressed={source === key}
       onClick={() => onChange(key)}>
       <Icon size={17} aria-hidden />{label}
       {data?.[key] && <span>{data[key].length}</span>}
     </button>)}
-    {data && <div className="pd-caption">{data.writable && source === 'positions' ? 'Read and write' : 'Read-only'} · Updated <time dateTime={data.updatedAt}>
+    {data && <div className="pd-caption">{access.canEditRoster && data.writable && source === 'positions' ? 'Read and write' : 'Read-only'} · Updated <time dateTime={data.updatedAt}>
       {new Date(data.updatedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short',
         hour: '2-digit', minute: '2-digit', second: '2-digit' })}
     </time></div>}
@@ -50,7 +51,7 @@ function Positions({ rows, chosen, department, choose, jobSync }) {
 }
 
 function PositionEditor({ row, close, saved, reload, jobSync }) {
-  const { visit } = useContext(PDContext);
+  const { visit, access } = useContext(PDContext);
   const { submit, pending, error } = useCommand();
   const [name, setName] = useState(row.icName);
   const [citizenId, setCitizenId] = useState('');
@@ -78,7 +79,7 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
   const changed = changes.icName !== row.icName || changes.badge !== row.badge ||
     changes.status !== row.status || JSON.stringify(changes.units) !== JSON.stringify(row.units);
   const blocked = stale || pending || !changed || invalidReason || reason.trim().length < 3 ||
-    (clearing ? !confirmed || linked : invalidUnits || invalidStatus || !changes.icName || invalidBadge ||
+    (clearing ? !access.canFire || !confirmed || linked : invalidUnits || invalidStatus || !changes.icName || invalidBadge ||
       (assigning && !/^[a-zA-Z0-9_-]{1,50}$/.test(citizenId)));
   function save(event) {
     event.preventDefault();
@@ -130,7 +131,7 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
           setClearing(false);
           setConfirmed(false);
         }}>{clearing ? 'Back to form' : 'Cancel'}</button>
-        {!linked && !clearing && (row.icName || row.badge || row.status || !!row.units.length) && <button type="button" className="pd-link"
+        {access.canFire && !linked && !clearing && (row.icName || row.badge || row.status || !!row.units.length) && <button type="button" className="pd-link"
           disabled={pending || stale} onClick={() => setClearing(true)}>Clear position</button>}
       </div>
     </form>
@@ -138,13 +139,14 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
 }
 
 export default function GameRoster({ source, data, success }) {
+  const { access } = useContext(PDContext);
   const positions = source === 'positions';
   const reviewing = !positions && data.jobSync;
   const [filters, setFilters] = useState(() => reviewing && new URLSearchParams(window.location.hash.split('?')[1]).get('review') === '1'
     ? { ...defaults, sync: 'review' } : defaults);
   const [selected, select] = useState(null);
   const update = changes => setFilters(previous => ({ ...previous, ...changes }));
-  const writable = positions && data.writable === true;
+  const writable = positions && access.canEditRoster && data.writable === true;
   const rows = positions ? data.positions.map(row => {
     const unavailable = data.jobSync && row.gradeAvailable === false && !row.icName;
     return { ...row, unavailable, state: unavailable ? 'Reserved' : gamePositionState(row) };
@@ -230,7 +232,9 @@ export default function GameRoster({ source, data, success }) {
           <td data-title="Position"><div><span className="pd-state">{row.state}</span>
             {row.status && row.status.toLowerCase() !== row.state.toLowerCase() && <small>{row.status}</small>}
           </div></td>
-          {writable && <td>{row.unavailable ? <small>Job grade unavailable</small> : <button type="button" className="pd-link" disabled={!Number.isInteger(row.revision)}
+          {writable && <td>{row.unavailable ? <small>Job grade unavailable</small> :
+            (row.canEdit === false || (!access.legacy && row.canEdit !== true) || (!row.icName && !access.canHire)) ? <small>Restricted</small> :
+            <button type="button" className="pd-link" disabled={!Number.isInteger(row.revision)}
             aria-label={'Edit FiveM position ' + row.callsign} onClick={() => select(row)}>
             {row.managed || row.citizenId ? 'Status & units' : row.icName ? 'Edit officer' : 'Assign officer'}
           </button>}</td>}

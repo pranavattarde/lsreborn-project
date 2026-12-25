@@ -10,6 +10,7 @@ const delivery = require('../pd/delivery');
 const discord = require('../pd/discord');
 const {websiteOnly, workspace, gameMode,viaRelay,native} = require('../pd/workspace');
 const game = require('../pd/native');
+const acl = require('../pd/access');
 const book = require('../pd/book');
 const government = require('../government');
 const operations = require('../pd/operations');
@@ -77,7 +78,7 @@ if (native) {
         const registry=await book.read();
         res.json({ writable:data.writable, positions:data.positions.length, registry:registry.imported,
             jobSync:!!data.jobSync, matched:data.characters.filter(c=>c.syncStatus==='matched').length,
-            discord:await discord.channelReady() });
+            discord:await discord.channelReady(),roles:await discord.roleReadiness() });
     });
     bridge.use((req,res)=>res.status(409).json({message:'The direct database connector is active.'}));
 }
@@ -101,17 +102,31 @@ router.use(async (req, res, next) => {
         requireThat(req.is('application/json'), 'JSON required.', 415);
     }
     try {
-        req.user = await sessions.userFor(bearer(req), { refreshRoles:write });
+        req.user = await sessions.userFor(bearer(req), { refreshRoles:write || req.path==='/workspace' });
     } catch {
         return res.status(503).json({message:'Cannot verify Discord membership. Try again shortly.'});
     }
     requireThat(req.user, 'Please sign in with Discord.', 401);
-    requireThat(req.user.inGuild && req.user.isPDManagement === true, 'PD management role required.', 403);
+    const tier=acl.tier(req.user);
+    requireThat(tier && (native||tier==='management'),'A police department role is required.',403);
+    req.pdTier=tier;
     next();
 });
 
 router.use(ready);
-router.get('/workspace', (req,res) => res.json({workspace}));
+router.use(async(req,res,next)=>{
+    if(native){
+        const read=['GET','HEAD'].includes(req.method);
+        const shared=(read&&['/workspace','/game-roster'].includes(req.path)) || /^\/mdt(?:\/|$)/.test(req.path);
+        const hr=(read&&req.path==='/state') || (req.method==='POST' &&
+            /^\/(?:interviews\/[1-9]\d*|game-roster\/[1-9]\d*|link|officers\/\d+\/transfer)$/.test(req.path));
+        requireThat(req.pdTier==='management'||shared||(req.pdTier==='hr'&&hr),'This action is not available to your PD role.',403);
+        const scoped=await game.accessFor(req.user);
+        req.pd={...scoped,user:req.user};
+    }
+    next();
+});
+router.get('/workspace', (req,res) => res.json({workspace,access:req.pd?.access}));
 router.use((req,res,next)=>{
     if(!['GET','HEAD'].includes(req.method)){
         requireThat(req.body?.workspace===workspace,'Your PD workspace changed. Reload the portal before saving.');
@@ -120,27 +135,30 @@ router.use((req,res,next)=>{
     next();
 });
 if (native) {
-    router.get('/mdt/:key/:id',async(req,res)=>res.json(await game.invoke('detail',req.params)));
-    router.get('/game-roster',async(req,res)=>res.json(await game.getRoster()));
+    router.get(['/mdt','/mdt/:key','/mdt/:key/:id'],async(req,res)=>{
+        const {key,id}=req.params;
+        res.json(await game.invoke(id?'detail':'readMdt',{authority:req.pd.authority,key,id,query:req.query}));
+    });
+    router.get('/game-roster',async(req,res)=>res.json(await game.getRoster(req.pd.access)));
     router.post('/game-roster/:id',async(req,res)=>{
         requireThat(/^[1-9]\d{0,9}$/.test(req.params.id),'Invalid FiveM position.',400);
-        res.json(await game.editSlot(Number(req.params.id),req.body,req.user.id));
+        res.json(await game.editSlot(Number(req.params.id),req.body,req.user.id,req.pd));
     });
     const write = async(req,res)=>{
         const {key,id=null}=req.params;
-        const saved=await game.invoke('mdt',{key,id,actorId:req.user.id,body:req.body});
+        const saved=await game.invoke('mdt',{key,id,actorId:req.user.id,authority:req.pd.authority,body:req.body});
         res.status(id ? 200 : 201).json(saved);
     };
     router.post('/mdt/:key',write);
     router.patch('/mdt/:key/:id',write);
 }
-router.use('/mdt',mdt);
+if(!native)router.use('/mdt',mdt);
 operations.routes(router);
 router.get('/records',async(req,res)=>res.json(await book.read()));
 router.post('/records',async(req,res)=>res.json(await book.edit(req.body,req.user.id)));
 router.post('/roster',async(req,res)=>{
     if(gameMode)requireThat(delivery.gameConfigured(),'The game bridge is not configured.',503);
-    const event=await storage.editOfficer(req.user.id,req.body);
+    const event=await storage.editOfficer(req.user.id,req.body,req.pd);
     if(!websiteOnly)worker.wake();
     res.json({id:event.id,message:'Roster saved. Badge #'+event.badge+' · Callsign '+event.callsign+'.'});
 });
@@ -157,6 +175,13 @@ router.get('/state', async (req,res) => {
         government:!websiteOnly && government.status().enabled
     });
     if(native){
+        for(const s of state.slots){
+            s.canAssign=acl.lower(req.pd.access,s);
+            s.canManageOfficer=acl.lower(req.pd.access,s) && s.officer?.discordId!==req.user.id;
+        }
+        if(req.pdTier==='hr'){
+            state.history=state.history.filter(e=>['appoint','decline','transfer','link'].includes(e.action));
+        }
         state.sync.game=false;
         state.sync.nativeRoster=true;
         try{
@@ -178,11 +203,12 @@ router.get('/state', async (req,res) => {
     res.json(state);
 });
 async function apply(req, res, args) {
+    if(args.action==='fire')requireThat(req.pdTier==='management','Only SALE Management may dismiss officers.',403);
     if (gameMode && args.action !== 'decline') requireThat(delivery.gameConfigured(), 'The game bridge is not configured.', 503);
     if (!websiteOnly && ['appoint','decline','fire'].includes(args.action)) {
         requireThat(discord.configured(), 'Configure the LSReborn Discord bot first.', 503);
     }
-    const event = await storage.commit({ ...args, actorId:req.user.id, body:req.body });
+    const event = await storage.commit({ ...args, actorId:req.user.id, body:req.body,authorization:req.pd });
     if(!websiteOnly)worker.wake();
     const summary = event.action==='appoint' ? ' Badge #'+event.badge+' · '+event.department+' '+event.rank+' · '+event.callsign+'.' : '';
     const message=websiteOnly ? 'Saved in the website test workspace.' :
@@ -204,13 +230,13 @@ router.post('/officers/:discordId/:action', (req,res) => {
 });
 router.post('/events/:id/retry', async (req,res) => {
     requireThat(/^[a-f0-9]{24}$/.test(req.params.id), 'Invalid event.', 400);
-    await storage.retry(req.params.id,req.user.id);
+    await storage.retry(req.params.id,req.user.id,req.pd);
     worker.wake();
     res.status(202).json({message:'Retry scheduled.'});
 });
 router.use((err, req,res,next) => {
     if (res.headersSent) return next(err);
-    if (err.publicMessage) return res.status(err.status).json({message:err.publicMessage});
+    if (err.publicMessage) return res.status(err.status).json({message:err.publicMessage,code:err.code});
     if (['ER_DUP_ENTRY','23505'].includes(err.code)) return res.status(409).json({message:'Already assigned or recorded. Refresh the roster.'});
     console.warn('[PD] Request failed', err.code || 'service_unavailable');
     res.status(503).json({message:'Police records are temporarily unavailable.'});

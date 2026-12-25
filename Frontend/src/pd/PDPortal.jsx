@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Activity, ArrowLeft, ArrowUpRight, LockKeyhole, LogOut, Monitor, ShieldCheck, Users } from 'lucide-react';
 import { startDiscordLogin } from '../auth';
 import { PDContext, useResource } from './api';
+import { departmentAccess } from './access';
 import Operations from './Operations';
 import { Empty, Problem, Status } from './shared';
 import MDT from './MDT';
@@ -20,16 +21,17 @@ function pageFromHash() {
   return pages.find(item => '#' + item.id === window.location.hash.split('?')[0]) || pages[0];
 }
 
-function Workspace({ children }) {
+function Workspace({ user, children }) {
   const ctx = useContext(PDContext);
   const { data, loading, error, refresh } = useResource('/workspace');
   if (loading) return <Status label="Opening police workspace" />;
   if (error) return <Problem error={error} retry={refresh} />;
-  const gameReader = data.workspace === 'live' && import.meta.env.VITE_PD_GAME_READER === 'true';
-  return <PDContext.Provider value={{ ...ctx, workspace: data.workspace, gameReader }}>
+  const access = departmentAccess(user, data.access);
+  const gameReader = data.workspace === 'live' && (data.access != null || import.meta.env.VITE_PD_GAME_READER === 'true');
+  return <PDContext.Provider value={{ ...ctx, workspace: data.workspace, gameReader, access }}>
     {data.workspace === 'website' && <p className="pd-mode"><i />Website testing <span>PD changes stay here. FiveM, Discord and Google Sheets are disconnected.</span></p>}
     {data.workspace === 'department' && <p className="pd-mode"><i />Live department <span>Interview results and dismissals queue public Discord notices. FiveM sync is off.</span></p>}
-    {children}
+    {children(access)}
   </PDContext.Provider>;
 }
 
@@ -61,7 +63,7 @@ function Masthead() {
 function LostAccess({ home }) {
   const [error, setError] = useState(false);
   return <Empty icon={LockKeyhole} title="PD access needs verification">
-    <p>Please sign in with the Discord account that holds the PD management role.</p>
+    <p>Please sign in with a Discord account that holds a police department role.</p>
     {error && <p role="alert">Sign-in could not start. Allow session storage and try again.</p>}
     <div className="pd-actions">
       <button className="pd-btn" onClick={() => startDiscordLogin('pd').catch(() => setError(true))}>Sign in with Discord</button>
@@ -91,7 +93,39 @@ export default function PDPortal({ user, setPage, onLogout }) {
       nav.current.parentElement.scrollIntoView({ behavior: 'instant' });
     }
   }
-  const View = page.view;
+  function workspace(access) {
+    const allowed = pages.filter(item => {
+      if (item.id === 'operations') return access.management;
+      if (item.id === 'management') return access.canManage;
+      return true;
+    });
+    const active = allowed.includes(page) ? page : pages[1];
+    const View = active.view;
+    return <>
+      <nav className="pd-nav" ref={nav} aria-label="Police department">
+        {allowed.map(({ id, icon: Icon, title }) => <a key={id} href={'#' + id}
+          onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            visit(id);
+          }}
+          aria-current={id === active.id ? 'page' : undefined}>
+          <Icon size={18} aria-hidden />{title}
+        </a>)}
+        {access.canReviewApplications && <button className="pd-link pd-reviews" onClick={() => setPage('job-dashboard')}>
+          Applications <ArrowUpRight size={15} />
+        </button>}
+      </nav>
+      <main className="pd-section" key={active.id}>
+        {active !== page && <p role="status" className="pd-caption">Your role can’t open this page. Showing the roster instead.</p>}
+        {active.id === 'mdt' && mdtIssue ? <Empty icon={LockKeyhole} title="MDT access unavailable">
+          <p>{mdtIssue}</p>
+          <p>Ask PD management to check your Discord username on the roster and your in-game rank. Then retry the MDT.</p>
+          <button type="button" className="pd-btn" onClick={() => setMdtIssue('')}>Retry MDT</button>
+        </Empty> : <View />}
+      </main>
+    </>;
+  }
   return <PDContext.Provider value={{ revoke, setPage, visit, actorId: user.id, setMdtIssue }}>
     <div className="pd-ui pd-shell">
       <div className="pd-width">
@@ -107,26 +141,7 @@ export default function PDPortal({ user, setPage, onLogout }) {
         {denied ? <LostAccess home={home} /> : <>
           <Masthead />
           <div className="pd-workspace">
-            <nav className="pd-nav" ref={nav} aria-label="Police department">
-              {pages.map(({ id, icon: Icon, title }) => <a key={id} href={'#' + id}
-                onClick={event => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  event.preventDefault();
-                  visit(id);
-                }}
-                aria-current={id === page.id ? 'page' : undefined}>
-                <Icon size={18} aria-hidden />{title}
-              </a>)}
-              <button className="pd-link pd-reviews" onClick={() => setPage('job-dashboard')}>
-                Applications <ArrowUpRight size={15} />
-              </button>
-            </nav>
-            <Workspace><main className="pd-section" key={page.id}>
-              {page.id === 'mdt' && mdtIssue ? <Empty icon={LockKeyhole} title="MDT access unavailable">
-                <p>{mdtIssue}</p>
-                <button type="button" className="pd-btn" onClick={() => setMdtIssue('')}>Retry MDT</button>
-              </Empty> : <View />}
-            </main></Workspace>
+            <Workspace user={user}>{workspace}</Workspace>
           </div>
         </>}
         <footer className="pd-bottom">

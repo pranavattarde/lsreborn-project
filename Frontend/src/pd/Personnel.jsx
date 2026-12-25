@@ -10,8 +10,10 @@ const actions = {
 };
 
 export function Assignment({ slots, update, values }) {
+  const { access, gameReader } = useContext(PDContext);
   const { department, rank, callsign } = values;
-  const { departments, ranks, options, count } = available(slots, department, rank);
+  const eligible = gameReader && !access.legacy ? slots.filter(s => s.canAssign === true) : slots;
+  const { departments, ranks, options, count } = available(eligible, department, rank);
   return <>
     <label>Department
       <select required value={department} onChange={e => update({ department: e.target.value, rank: '', callsign: '' })}>
@@ -83,7 +85,7 @@ function Confirmation({ websiteOnly, game, native, jobSync, action, person, slot
 }
 
 export default function Personnel({ waiting, websiteOnly, game, native, jobSync, application, slot, slots, close, success, reload, sop }) {
-  const { actorId, gameReader } = useContext(PDContext);
+  const { actorId, gameReader, access } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
   const [action, setAction] = useState(linking ? 'link' : '');
@@ -99,7 +101,14 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
   const update = changes => setValues(previous => ({ ...previous, ...changes }));
   const remaining = 3 - Number(person.strikes || 0);
   const own = actorId === values.discordId;
+  const choices = application ? ['appoint', 'decline'] : [
+    'transfer', ...(access.management ? ['strike'] : []), ...(access.canFire ? ['fire'] : [])
+  ];
+  const restricted = item => (item === 'strike' && remaining <= 0) || (item === 'appoint' && (waiting || !access.canHire)) ||
+    (item === 'transfer' && gameReader && !access.legacy && !slots.some(s => s.canAssign === true && s.state === 'available'));
+  const allowed = linking ? action === 'link' : choices.includes(action) && !restricted(action);
   function commit() {
+    if (!allowed || own) return;
     const { department, rank, callsign, sex, citizenId, discordId, amount } = values;
     const reason = values.reason.trim();
     const assignment = { department, rank, callsign };
@@ -127,12 +136,12 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
       <Problem error={error} write retry={conflict ? reload : undefined} action="Reload records" />
       <div className="pd-actions">
         <button type="button" className={['decline', 'fire'].includes(action) ? 'pd-danger' : 'pd-btn'}
-          disabled={pending || conflict} onClick={commit}>
+          disabled={pending || conflict || !allowed || own} onClick={commit}>
           {pending ? 'Saving…' : actions[action]} {action === 'appoint' ? <Send size={15} /> : <Check size={17} />}
         </button>
         <button type="button" className="pd-link" disabled={pending} onClick={() => setReview(false)}>Back to form</button>
       </div>
-    </> : <form className="pd-form" autoComplete="off" onSubmit={e => { e.preventDefault(); if (!own) setReview(true); }}>
+    </> : <form className="pd-form" autoComplete="off" onSubmit={e => { e.preventDefault(); if (!own && allowed) setReview(true); }}>
       <p className="pd-caption">{application ? (application.test ? 'Test interview' : 'Application #' + application.id) + ' · Discord ' + person.discordId :
         slot.department + ' · ' + slot.rank + ' · ' + slot.callsign + ' · Badge #' + person.badge}</p>
       {linking ? <label>Discord ID
@@ -142,11 +151,14 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
       </label> : <label>{application ? 'Interview outcome' : 'Personnel action'}
         <select required value={action} onChange={e => { setAction(e.target.value); update({ reason: '', amount: 1 }); }}>
           <option value="">Choose {application ? 'outcome' : 'action'}</option>
-          {(application ? ['appoint', 'decline'] : ['transfer', 'strike', 'fire']).map(item =>
-            <option value={item} key={item} disabled={(item === 'strike' && remaining <= 0) || (item === 'appoint' && waiting)}>{actions[item]}</option>
+          {choices.map(item =>
+            <option value={item} key={item} disabled={restricted(item)}>{actions[item]}</option>
           )}
         </select>
       </label>}
+      {gameReader && !access.legacy && access.grade === null &&
+        <p className="pd-warning">Check your Discord username and rank on the roster against the MDT before assigning a position.</p>}
+      {!application && !linking && restricted('transfer') && <p className="pd-caption">No open position is available below your grade.</p>}
       {waiting && <p className="pd-warning">{native
         ? 'The FiveM roster is offline. You can still decline this interview.'
         : gameReader
@@ -179,7 +191,7 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
       </label>}
       {own && <p role="alert" className="pd-warning">Ask another PD manager to handle your own record.</p>}
       <div className="pd-actions">
-        <button className="pd-btn" type="submit" disabled={!action || own || (explain && values.reason.trim().length < 3)}>
+        <button className="pd-btn" type="submit" disabled={!allowed || own || (explain && values.reason.trim().length < 3)}>
           Review action <ArrowRight size={16} />
         </button>
         <button type="button" className="pd-link" onClick={close}>Cancel</button>

@@ -24,7 +24,8 @@ function when(value) {
 export default function MDT() {
   const { data, error, loading, refresh } = useResource('/mdt');
   const [current, setCurrent] = useState('');
-  const { visit, workspace } = useContext(PDContext);
+  const { visit, workspace, access } = useContext(PDContext);
+  const writable = access.canManage && data?.writable === true;
   const active = data?.modules.find(m => m.key === current) || data?.modules[0];
   const local = data?.mode === 'website';
   if (data && local !== (workspace !== 'live')) return <p role="alert" className="pd-warning">
@@ -34,7 +35,7 @@ export default function MDT() {
     <div className="pd-title">
       <h2>Mobile Data Terminal</h2>
       {data && <span className="pd-label" data-muted={!data.configured}>
-        <i />{local ? 'Website database' : !data.configured ? 'Not connected' : data.writable ? 'Read and write' : 'Read only'}
+        <i />{local ? 'Website database' : !data.configured ? 'Not connected' : writable ? 'Read and write' : 'Read only'}
       </span>}
       <Refresh onClick={refresh} busy={loading} label={local ? 'Refresh website MDT' : 'Refresh FiveM connection'} />
     </div>
@@ -42,9 +43,9 @@ export default function MDT() {
       PD managers share these MDT records on the website. MDT changes stay here and won’t be sent to FiveM or Discord.
     </p>}
     {['department-read', 'department-edit'].includes(data?.mode) && <p className="pd-mdt-note"><Database size={18} aria-hidden />
-      {data.writable
-        ? 'Changes save to the live FiveM MDT under your PD management account. Only department reports are visible here.'
-        : 'Live FiveM records for PD management. Only department reports are visible here. Make changes in the in-game MDT.'}
+      {writable
+        ? 'Changes save to the FiveM MDT under your department account. Only permitted reports are visible here.'
+        : 'You can view permitted FiveM records here. Use the in-game MDT for changes.'}
     </p>}
     {loading && <Status label="Checking the MDT connection" />}
     <Problem error={error} retry={refresh} />
@@ -77,7 +78,7 @@ export default function MDT() {
           {data.modules.map(m => <option value={m.key} key={m.key}>{m.label}</option>)}
         </select>
       </label>
-      <Records key={active.key + (local ? '-web' : '-game')} module={active} writable={data.writable} local={local} />
+      <Records key={active.key + (local ? '-web' : '-game')} module={active} writable={writable} local={local} />
     </div> : <Empty icon={ClipboardList} title="No MDT sections available" />)}
   </>;
 }

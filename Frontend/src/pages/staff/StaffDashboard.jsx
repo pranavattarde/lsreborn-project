@@ -5,11 +5,12 @@ import SettingsPanel from './SettingsPanel';
 import AuditLogs from './AuditLogs';
 import JobManagement from './JobManagement';
 import CatalogManagement from './CatalogManagement';
+import { canReviewDepartments as departmentsAllowed } from '../../pd/access';
 
 const StaffDashboard = ({ user, setPage, onLogout }) => {
-    const { isAdmin, isStaff, isPDLead, isEMSLead } = user;
+    const { isAdmin, isStaff } = user;
     const canReviewCitizenship = isAdmin || isStaff;
-    const canReviewDepartments = isAdmin || isPDLead || isEMSLead;
+    const canReviewDepartments = departmentsAllowed(user);
     const [dashboardPage, setDashboardPage] = useState(canReviewCitizenship ? 'apps' : 'jobs');
 
     const NavItem = ({ icon, label, pageName }) => (

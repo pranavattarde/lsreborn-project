@@ -43,7 +43,7 @@ const SettingsPanel = ({ user }) => {
     };
 
     const handleToggle = async (formName, currentStatus) => {
-        if (saving || (formName === 'whitelist' && whitelistLocked)) return;
+        if (saving || (formName === 'whitelist' && whitelistLocked) || (formName === 'pd' && user.isPDManagement !== true)) return;
         setSaving(true);
         try {
             const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings/toggle`, {
@@ -107,7 +107,7 @@ const SettingsPanel = ({ user }) => {
                 <Card className="min-w-0">
                     <h3 className="text-xl font-bold text-white mb-4 border-b border-gray-700 pb-2">Application Toggles</h3>
                     <div className="space-y-4">
-                        {settings.map((setting) => (
+                        {settings.filter(setting => setting.form_name !== 'pd' || user.isPDManagement === true).map((setting) => (
                             <div key={setting.form_name} className="flex flex-wrap gap-3 items-center justify-between bg-gray-800/50 p-4 rounded-lg">
                                 <div>
                                     <h4 className="text-lg font-bold text-gray-200 capitalize">{setting.form_name} Applications</h4>

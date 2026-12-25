@@ -279,7 +279,7 @@ async function run(width){
  await flow("restricted",()=>go("/dashboard",text("Restricted Access")))
  user={...fixture}
  await flow("review",async()=>{await go("/dashboard",button("View Details"));await dialog("View Details",true);await hit("Departments");await dialog("View Full Application",true)})
- await flow("job-admin",async()=>{await go("/job-dashboard",button("View Full Application"));for(const key of ["Police Dept","EMS","Staff Apps"]){await hit(key);await dialog("View Full Application",true)}})
+ await flow("job-admin",async()=>{await go("/job-dashboard",button("View Full Application"));assert.equal(await button("Police Dept").count(),0);for(const key of ["EMS","Staff Apps"]){await hit(key);await dialog("View Full Application",true)}})
  await flow("revoked",async()=>{
     user={...fixture}
     await go("/dashboard",button("View Details"))

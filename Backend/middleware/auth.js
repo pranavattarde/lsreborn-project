@@ -9,10 +9,10 @@ function sessionUserId(req) {
     return sessions.userId(bearer(req));
 }
 
-async function identifySession(req, res, next) {
+async function identifySession(req, res, next, options = {}) {
     res.set('Cache-Control', 'private, no-store');
     try {
-        req.user = await sessions.userFor(bearer(req));
+        req.user = await sessions.userFor(bearer(req), options);
     } catch {
         return res.status(503).json({ message: 'Discord verification is temporarily unavailable. Please retry.' });
     }
@@ -20,11 +20,11 @@ async function identifySession(req, res, next) {
     next();
 }
 
-function isAuthenticated(req, res, next) {
+function isAuthenticated(req, res, next, options = {}) {
     return identifySession(req, res, () => {
         if (!req.user.inGuild) return res.status(403).json({ message: 'Join the LSReborn Discord server first.' });
         next();
-    });
+    }, options);
 }
 
 module.exports = { isAuthenticated, identifySession, bearer, sessionUserId };

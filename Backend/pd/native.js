@@ -3,6 +3,7 @@ const { sign } = require('./channel');
 const { requireThat } = require('./personnel');
 const { native } = require('./workspace');
 const { createHash } = require('node:crypto');
+const acl=require('./access');
 
 // Keep immutable snapshots of distinct versions on the website database.
 // A backup failure after a committed game transaction must not prompt a duplicate write.
@@ -96,14 +97,22 @@ function jobEvent(event){
     const {id,action,actorId,icName,department,rank,callsign,badge,rehire,previous}=event;
     const before = previous && {icName:previous.icName,department:previous.department,
         rank:previous.rank,callsign:previous.callsign,badge:previous.badge};
-    return {id,action,actorId,icName,department,rank,callsign,badge,rehire,previous:before,citizenId:event.citizenId||undefined};
+    return {id,action,actorId,icName,department,rank,callsign,badge,rehire,previous:before,
+        citizenId:event.citizenId||undefined,authority:event.authority};
 }
 async function send(event){
     const result=await invoke('event',jobEvent(event));
-    requireThat(result.confirmed===id,'No FiveM confirmation.',503);
+    requireThat(result.confirmed===event.id,'No FiveM confirmation.',503);
 }
-async function getRoster() {
-    const {reservedBadges, ...data}=await snapshot();
+async function accessFor(user){
+    const authority=acl.rosterActor(user,await require('./storage').nativeRecords());
+    const verified=authority.slot ? await module.exports.invoke('rank',authority) : {grade:null};
+    const access=acl.flags(authority.tier,verified.grade);
+    if(access.grade!==null)access.rank=authority.slot.rank;
+    return {authority,access};
+}
+async function getRoster(access) {
+    const {reservedBadges, ...data}=await module.exports.snapshot();
     const {officers,pending,rows}=await require('./storage').nativeRecords();
     for (const p of data.positions) p.managed=Boolean(p.citizenId)||officers.some(o=>o.callsign===p.callsign) ||
         pending.some(e=>[e.callsign,e.previous?.callsign].includes(p.callsign));
@@ -116,12 +125,25 @@ async function getRoster() {
             c.issue='The existing department roster has a different officer at '+slot.callsign+'. Review both records.';
         }
     }
+    if(access){
+        data.writable=Boolean(data.writable && data.jobSync && access.canEditRoster);
+        for(const p of data.positions)p.canEdit=acl.lower(access,p) && p.gradeAvailable!==false;
+        if(!access.canManage){
+            delete data.departures;
+            for(const p of data.positions)delete p.citizenId;
+            for(const p of data.characters||[])delete p.citizenId;
+        }
+    }
     return data;
 }
-async function editSlot(slotId,body,actorId) {
+async function editSlot(slotId,body,actorId,{authority,access}) {
     const data=await snapshot();
+    requireThat(data.jobSync===true,'FiveM job sync must be online before editing positions.',503);
     const p=data.positions.find(r=>r.id===slotId);
     requireThat(p,'Unknown FiveM position.',404);
+    acl.requirePersonnel(access,{action:'assign',...p});
+    if(p.icName && access.tier!=='management')requireThat(body.icName===p.icName &&
+        String(body.badge)===String(p.badge),'Only Management can remove or replace an officer.',403);
     requireThat(body.revision===p.revision,'The roster changed. Refresh before editing.');
     const storage=require('./storage');
     const {officers,pending,rows}=await storage.nativeRecords();
@@ -133,7 +155,7 @@ async function editSlot(slotId,body,actorId) {
     requireThat(!pending.some(e=>[e.callsign,e.previous?.callsign].includes(p.callsign)), 'This position has a pending update.');
     const reservedBadges = [...new Set([...rows.map(r=>r.badge),...(rows.historyBadges||[]),
         ...officers.map(o=>o.badge), ...data.reservedBadges])].filter(n=>Number.isSafeInteger(n)&&n>0);
-    return invoke('slot',{slotId,actorId,body,managed:Boolean(owner),reservedBadges});
+    return invoke('slot',{slotId,actorId,body,managed:Boolean(owner),reservedBadges,authority});
 }
 let active;
 async function refreshJobs(){
@@ -152,4 +174,4 @@ async function refreshJobs(){
     })().finally(()=>{active=null;});
     return active;
 }
-module.exports={invoke,snapshot,constrain,used,check,send,getRoster,editSlot,jobEvent,refreshJobs};
+module.exports={invoke,snapshot,constrain,used,check,send,getRoster,editSlot,jobEvent,refreshJobs,accessFor};

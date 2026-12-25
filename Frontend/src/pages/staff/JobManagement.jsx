@@ -5,10 +5,12 @@ import Card from '../../components/Card';
 import { authFetch, getAuthToken } from '../../auth';
 import Modal from '../../components/Modal';
 import ServerModeControl from './ServerModeControl';
+import { canReviewDepartments, canReviewPD } from '../../pd/access';
 import { ToggleLeft, ToggleRight, Loader2, Zap, User, Clock, Shield, Heart, FileText, Briefcase, CheckCircle, XCircle, AlertCircle, ChevronDown, Settings, Calendar, Disc } from 'lucide-react';
 
 const JobManagement = ({ user }) => {
-    const [activeTab, setActiveTab] = useState(user.isAdmin ? 'staff' : user.isPDLead ? 'pd' : 'ems');
+    const showPD = canReviewPD(user);
+    const [activeTab, setActiveTab] = useState(user.isAdmin ? 'staff' : showPD ? 'pd' : 'ems');
     const [results, setResults] = useState(null);
     const apps = results?.department === activeTab ? results.rows : [];
     const [revision, setRevision] = useState(0);
@@ -22,14 +24,15 @@ const JobManagement = ({ user }) => {
     const [interviewAt, setInterviewAt] = useState('');
 
     const isAdmin = user.isAdmin;
-    const isAuthorized = user.isAdmin || user.isPDLead || user.isEMSLead;
+    const isAuthorized = canReviewDepartments(user);
 
     // Permissions for specific tabs
-    const showPD = user.isPDLead || user.isAdmin;
     const showEMS = user.isEMSLead || user.isAdmin;
     const showStaff = user.isAdmin;
     const whitelistSetting = settings.whitelist;
     const whitelistLocked = whitelistSetting?.serverMode !== 'whitelisted';
+    const canEditSettings = isAdmin || user.isPDManagement === true || user.isEMSLead;
+    const canToggleForm = form => form === 'pd' ? user.isPDManagement === true : isAdmin || (form === 'ems' && user.isEMSLead);
 
     const fetchSettings = async signal => {
         try {
@@ -49,10 +52,11 @@ const JobManagement = ({ user }) => {
     };
 
     useEffect(() => {
+        if (!canEditSettings) return;
         const controller = new AbortController();
         fetchSettings(controller.signal);
         return () => controller.abort();
-    }, []);
+    }, [canEditSettings]);
 
     useEffect(() => {
         if (!isAuthorized || activeTab === 'whitelist') return;
@@ -121,12 +125,7 @@ const JobManagement = ({ user }) => {
 
     const toggleFormStatus = async (formName, currentStatus) => {
         if (loading || (formName === 'whitelist' && whitelistLocked)) return;
-        // PERMISSION CHECK: Admin, OR specific Lead for their Department
-        const canToggle = isAdmin ||
-            (formName === 'pd' && user.isPDLead) ||
-            (formName === 'ems' && user.isEMSLead);
-
-        if (!canToggle) {
+        if (!canToggleForm(formName)) {
             setUIMessage("Error: Insufficient permissions to toggle this form.");
             return;
         }
@@ -190,7 +189,7 @@ const JobManagement = ({ user }) => {
     const currentFormSetting = settings[activeTab] || { is_open: false };
 
     // Determine if User can toggle CURRENT tab
-    const canToggleCurrent = isAdmin || (activeTab === 'pd' && user.isPDLead) || (activeTab === 'ems' && user.isEMSLead);
+    const canToggleCurrent = canToggleForm(activeTab);
 
     const DetailItem = ({ icon: Icon, label, value }) => (
         <div className="flex items-start space-x-3 p-3 bg-gray-900/40 rounded-lg border border-gray-800">
@@ -340,7 +339,7 @@ const JobManagement = ({ user }) => {
                                             View Full Application <ChevronDown size={16} />
                                         </button>
 
-                                        {activeTab === 'pd' && user.isPDManagement && app.status === 'approved' && (
+                                        {activeTab === 'pd' && showPD && app.status === 'approved' && (
                                             app.pdResult ? <span className="ml-auto text-sm font-bold text-cyan-300">
                                                 {app.pdResult.websiteOnly && 'Website test · '}
                                                 {app.pdResult.outcome === 'appoint' ? 'Appointed' : 'Interview declined'}

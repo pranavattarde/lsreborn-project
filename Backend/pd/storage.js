@@ -94,7 +94,7 @@ async function directory(actor, sync) {
         LEFT JOIN pd_delivery d ON d.event_id=e.event_id ORDER BY e.seq_no DESC`);
     const log = new Map();
     for (const row of recent) {
-        const { previous, citizenId, ...event } = JSON.parse(row.payload);
+        const { previous, citizenId, authority, ...event } = JSON.parse(row.payload);
         if (!log.has(event.id)) log.set(event.id, { ...event, delivery:{}, issues:{} });
         const entry = log.get(event.id);
         if(row.destination)entry.delivery[row.destination] = row.state;
@@ -164,14 +164,14 @@ async function locked(work){
         return work({conn,sql,gate,b,rows,...data});
     });
 }
-async function change(ctx,{ actorId, applicationId, action, subject, body, snapshot }){
+async function change(ctx,{ actorId, applicationId, action, subject, body, snapshot, authorization=ctx.authorization }){
     const {conn,sql,gate,b,rows,officers,pending}=ctx;
     const gameEnabled=!websiteOnly && !native && gameConfigured();
     requireThat(!gameMode || gameEnabled || native || action==='decline','The game bridge is not configured.',503);
     const pushSlot = native && !['decline','strike','overturn'].includes(action);
     if (pushSlot) {
         requireThat(action!=='sync','Use the native roster to update assignments.',400);
-        requireThat(snapshot,'Refresh the FiveM roster before changing personnel.',503);
+        requireThat(snapshot?.jobSync===true,'FiveM job sync must be online before changing personnel.',503);
         rows.historyBadges=[...(rows.historyBadges||[]), ...game.used(snapshot)];
     }
     if(viaRelay && !native && action!=='decline'){
@@ -197,7 +197,13 @@ async function change(ctx,{ actorId, applicationId, action, subject, body, snaps
     if (pushSlot) {
         event.rehire=officers.some(o=>o.discordId===event.discordId && o.badge===event.badge) || action==='link';
         game.check(event,snapshot);
-        if(snapshot.jobSync)requireThat((await game.invoke('checkJob',game.jobEvent(event))).ok,
+        const acl=require('./access');
+        acl.requirePersonnel(authorization?.access,event);
+        event.authority=authorization.authority;
+        const current=acl.rosterActor(authorization.user,ctx);
+        requireThat(current.slot && JSON.stringify(current)===JSON.stringify(event.authority),
+            'Your PD rank changed. Refresh your roster.',403);
+        requireThat((await game.invoke('checkJob',game.jobEvent(event))).ok,
             'The saved FiveM job could not be verified.',503);
     }
     if(action==='assign')event.action='link';
@@ -242,9 +248,14 @@ async function syncExisting(actorId,body){
     requireThat(!websiteOnly && gameConfigured(),'FiveM sync is not configured.',503);
     return locked(ctx=>change(ctx,{actorId,subject:body.discordId,action:'sync',body}));
 }
-async function retry(id, actorId) {
+async function retry(id, actorId, authorization) {
     requireThat(!websiteOnly,'External deliveries are disabled in the test workspace.');
     return transaction(async conn => {
+        if(native){
+            const blocked=await one(conn,`SELECT e.payload FROM pd_decisions e JOIN pd_delivery d ON d.event_id=e.event_id
+                WHERE e.event_id=? AND d.destination='native' AND d.state='blocked' FOR UPDATE`,[id]);
+            if(blocked)require('./access').requirePersonnel(authorization?.access,JSON.parse(blocked.payload));
+        }
         const [result] = await conn.query(`UPDATE pd_delivery SET state='pending', attempts=0, issue=NULL, due_ms=0
             WHERE event_id=? AND state='blocked'`, [id]);
         requireThat(result.affectedRows, 'No blocked deliveries to retry.');
@@ -252,9 +263,10 @@ async function retry(id, actorId) {
     });
 }
 
-async function editOfficer(actorId,body){
+async function editOfficer(actorId,body,authorization){
     const snapshot=native ? await game.snapshot() : null;
     return locked(async ctx=>{
+        ctx.authorization=authorization;
         const {b,rows,officers,pending}=ctx;
         requireThat(b.imported&&body.version===b.version,'The roster changed. Refresh before editing.');
         const source=rows.find(r=>r.callsign===body.source);

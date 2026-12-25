@@ -215,6 +215,7 @@ function routes(router){
             ? await require('./native').snapshot() : null;
         const message=await storage.locked(async ctx=>{
             ctx.snapshot=snapshot;
+            ctx.authorization=req.pd;
             const result=await fn(ctx,req.user.id,req.body,req.params.id);
             await recordAudit(ctx.conn,req.user.id,'PD '+(websiteOnly?'test ':'')+fn.name+' '+(req.params.id||req.body.discordId||''));
             return result;

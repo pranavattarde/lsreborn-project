@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, ArrowUp, Loader2 } from 'lucide-react';
 import { motion as Motion, MotionConfig, useScroll, useReducedMotion } from 'framer-motion';
 import { currentUser, finishDiscordLogin, getAuthToken, signOut, startDiscordLogin } from './auth';
+import { canOpenPD, canReviewDepartments } from './pd/access';
 
 // Import Components
 import Header from './components/Header';
@@ -202,8 +203,8 @@ export default function App() {
     setLoginPage(destination);
   };
 
-  const canReview = user && (user.isStaff || user.isAdmin || user.isPDLead || user.isEMSLead);
-  const policePortal = page === 'pd' && user?.inGuild && user.isPDManagement === true;
+  const canReview = user && (user.isStaff || canReviewDepartments(user));
+  const policePortal = page === 'pd' && canOpenPD(user);
   const ownNavigation = page === 'home' || policePortal;
   const isForm = forms.has(page);
   const renderCurrentPage = () => {
@@ -222,7 +223,8 @@ export default function App() {
       );
     }
 
-    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead, user?.isPDManagement].join('/');
+    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead, user?.isPDManagement,
+      user?.isPDHR, user?.isSALE, user?.canAccessPD, user?.canManagePD].join('/');
     const pageMap = {
       home: <HomePage user={user} navigate={navigate} canReview={canReview}
         login={() => setLoginPage('home')} logout={handleLogout} />,
@@ -256,12 +258,12 @@ export default function App() {
     }
 
     if ((page === 'pd' && !policePortal) || (page === 'dashboard' && !canReview) ||
-        (page === 'job-dashboard' && !(user.isAdmin || user.isPDLead || user.isEMSLead))) {
+        (page === 'job-dashboard' && !canReviewDepartments(user))) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
           <Card className="text-center max-w-lg mx-auto">
             <h2 className="text-2xl font-bold text-red-500 mb-4">Restricted Access</h2>
-            <p className="text-gray-300 mb-6">{page === 'pd' ? 'The PD management role is required to view police records.' : 'You do not have the required permissions to view the Staff Dashboard.'}</p>
+            <p className="text-gray-300 mb-6">{page === 'pd' ? 'Sign in with a Discord account that has a police department role.' : 'You do not have the required permissions to view the Staff Dashboard.'}</p>
             <AnimatedButton onClick={() => setPage('home')} className="bg-gray-700">Return Home</AnimatedButton>
           </Card>
         </div>

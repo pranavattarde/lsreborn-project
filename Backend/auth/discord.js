@@ -16,15 +16,18 @@ async function discord(path, options = {}) {
 function permissions(profile, roles, member) {
     const master = profile.id === process.env.MASTER_ADMIN_ID?.trim();
     const has = (name, fallback) => master || roles.includes(process.env[name]?.trim() || fallback);
+    // Only real memberships authorize the police portal, even for site administrators.
+    const isPDManagement=member && roles.includes(process.env.PD_HIGH_COMMAND_ROLE_ID?.trim() || '1333342119569522729');
+    const isPDHR=member && roles.includes('1585910327227318292');
+    const isSALE=member && roles.includes('1409962915091578920');
+    const canManagePD=isPDManagement || isPDHR;
     return {
         ...profile, roles, inGuild: member || master,
         isAllowlisted: member && roles.includes(process.env.ALLOWLISTED_ROLE_ID?.trim() || '1322673719000305744'),
         isWhitelisted: has('WHITELISTED_ROLE_ID', '1322674155107127458'),
         isStaff: has('STAFF_ROLE_ID', '1330603132094386238'),
         isAdmin: has('LSR_ADMIN_ROLE_ID', '1323071939476066344'),
-        isPDLead: has('PD_HIGH_COMMAND_ROLE_ID', '1333342119569522729'),
-        // A site administrator without this guild role cannot access police records.
-        isPDManagement: member && roles.includes(process.env.PD_HIGH_COMMAND_ROLE_ID?.trim() || '1333342119569522729'),
+        isPDLead:canManagePD, isPDManagement, isPDHR, isSALE, canManagePD, canAccessPD:canManagePD||isSALE,
         isEMSLead: has('EMS_HIGH_COMMAND_ROLE_ID', '1415224352986759231'),
     };
 }
@@ -53,7 +56,16 @@ async function loadUser({ profile, accessToken }) {
     if (!Array.isArray(member?.roles) || !member.roles.every(isId) || (member.user && member.user.id !== profile.id)) {
         throw new Error('Invalid Discord membership response');
     }
-    return permissions(profile, member.roles, true);
+    // Never authorize a legacy handle from a stale OAuth profile or nickname.
+    let discordUsername=member.user?.id===profile.id && typeof member.user.username==='string'
+        ? member.user.username : '';
+    if (!discordUsername && permissions(profile,member.roles,true).canAccessPD) {
+        try {
+            const account=await discord('/users/@me',{headers:{Authorization:'Bearer '+accessToken}});
+            if(account.id===profile.id && typeof account.username==='string')discordUsername=account.username;
+        } catch { /* A missing handle cannot authorize a legacy roster row. */ }
+    }
+    return permissions({...profile,discordUsername}, member.roles, true);
 }
 
 async function identify(code, redirectUri) {

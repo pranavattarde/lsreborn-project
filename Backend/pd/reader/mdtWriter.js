@@ -35,7 +35,7 @@ async function writeCatalog(conn) {
 
 // The caller authenticates the Discord manager and owns the transaction.
 // A failed validation, scoped lookup, edit, audit or readback must roll it back.
-async function writeMdt(conn, { key, id = null, actorId, body }) {
+async function writeMdt(conn, { key, id = null, actorId, body }, verifiedActor) {
     if (typeof actorId !== 'string' || !/^\d{17,20}$/.test(actorId)) {
         throw new store.MdtError(403, 'denied', 'PD management role required.');
     }
@@ -61,7 +61,7 @@ async function writeMdt(conn, { key, id = null, actorId, body }) {
         : modules[key][operation];
     // Never bind the attribution marker as a citizen ID in a visibility query.
     // Only the private audit entry receives the verified Discord ID.
-    const actor = { job: 'police', citizenId: null, authorId: 'WEB_PD',
+    const actor = verifiedActor || { job: 'police', citizenId: null, authorId: 'WEB_PD',
         name: 'PD Management (Web)', discordId: actorId };
     return store.save(conn, key, actor, fields, body, id);
 }

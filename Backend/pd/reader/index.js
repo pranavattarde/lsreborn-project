@@ -92,18 +92,18 @@ async function read(pool, operation) {
     }
 }
 
-async function mdt(conn, key, id, query) {
+async function mdt(conn, key, id, query, actor=department) {
     if (!Object.hasOwn(modules, key)) throw store.missing();
     const m = modules[key];
     if (id !== undefined) {
         if (!id || id.length > 128 || /[\/\x00-\x1f\x7f]/.test(id)) throw store.missing();
-        const row = await store.rowFor(conn, m, department, id);
+        const row = await store.rowFor(conn, m, actor, id);
         return store.detail(conn,m,row);
     }
     const { q = '', page = '1' } = query;
     if (typeof q !== 'string' || q.length > 120 || typeof page !== 'string' || !/^[1-9]\d{0,3}$/.test(page))
         throw store.invalid('Use a shorter query and a valid page.');
-    return store.list(conn, m, department, q.trim(), Number(page));
+    return store.list(conn, m, actor, q.trim(), Number(page));
 }
 
 function appFor(pool, request = fetch, key=null) {

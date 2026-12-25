@@ -70,4 +70,17 @@ async function channelReady() {
         return (permissions & required)===required ? 'ready' : 'missing channel permissions';
     } catch { return 'unverified'; }
 }
-module.exports = { announcement, configured, notify, channelReady };
+async function roleReadiness(){
+    if(!configured())return null;
+    try{
+        const result=await fetch('https://discord.com/api/v10/guilds/'+guild()+'/roles',{
+            headers:{Authorization:'Bot '+botToken()},signal:AbortSignal.timeout(6000),redirect:'error'
+        });
+        if(!result.ok){await result.body?.cancel();return null;}
+        const roles=await result.json();
+        const has=id=>roles.some(r=>r.id===id);
+        return {management:has(process.env.PD_HIGH_COMMAND_ROLE_ID?.trim()||'1333342119569522729'),
+            hr:has('1585910327227318292'),officer:has('1409962915091578920')};
+    }catch{return null;}
+}
+module.exports = { announcement, configured, notify, channelReady,roleReadiness };

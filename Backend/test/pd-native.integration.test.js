@@ -18,7 +18,14 @@ test('live interview decisions wait for a confirmed native save and never announ
         PD_NATIVE_ROSTER:'true',PD_BRIDGE_SECRET:token,LSR_GOV_ENABLED:'false',PD_BACKUP_ENABLED:'false'});
     const db=require('../db'),{sessions}=require('../auth/sessions'),book=require('../pd/book');
     const pd=require('../routes/pd'), manager='100000000000000001',auth='a'.repeat(43);
-    t.mock.method(sessions,'userFor',async k=>k===auth?{id:manager,inGuild:true,isPDManagement:true}:null);
+    const hr='h'.repeat(43),officer='o'.repeat(43),admin='s'.repeat(43);
+    const accounts=new Map([
+        [auth,{id:manager,inGuild:true,isPDManagement:true}],
+        [hr,{id:'100000000000000002',inGuild:true,isPDHR:true}],
+        [officer,{id:'100000000000000003',inGuild:true,isSALE:true}],
+        [admin,{id:'100000000000000004',inGuild:true,isAdmin:true}]
+    ]);
+    t.mock.method(sessions,'userFor',async k=>accounts.get(k)||null);
     const server=express().use(express.json()).use('/api/pd',pd).listen(0,'127.0.0.1');
     await once(server,'listening');
     t.after(async()=>{server.close();await pd.stop();await db.end();});
@@ -29,7 +36,13 @@ test('live interview decisions wait for a confirmed native save and never announ
     t.mock.method(discord,'configured',()=>true);
     t.mock.method(discord,'notify',async e=>messages.push(discord.announcement(e)));
     const slot={id:1,department:'LSPD',rank:'Officer',callsign:'270',icName:'',badge:'',status:'',revision:1};
-    t.mock.method(game,'snapshot',async()=>({positions:[slot],reservedBadges:[1015],writable:true}));
+    t.mock.method(game,'snapshot',async()=>({positions:[{...slot,gradeAvailable:true}],reservedBadges:[1015],writable:true,jobSync:true,characters:[]}));
+    t.mock.method(game,'invoke',async(op,payload)=>{
+        if(op==='rank')return {grade:require('../pd/reader/jobSync').grade(payload.slot)};
+        assert.equal(op,'checkJob');
+        assert.equal(payload.authority.id,manager);
+        return {ok:true};
+    });
     let failed=true, attempted=false;
     t.mock.method(game,'send',async e=>{
         attempted=true;
@@ -37,7 +50,9 @@ test('live interview decisions wait for a confirmed native save and never announ
         Object.assign(slot,{icName:e.icName,badge:String(e.badge)});
     });
     await pd.initialize();
-    await book.importOnce((await book.read()).tabs);
+    const {tabs}=await book.read();
+    Object.assign(tabs[1].rows.find(r=>r.values.D==='240').values,{I:manager,F:'Test Sergeant',H:'1001',J:'Active'});
+    await book.importOnce(tabs);
     const api=async(path,body,key=auth)=>{
         const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/pd'+path,{
             method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
@@ -45,6 +60,16 @@ test('live interview decisions wait for a confirmed native save and never announ
         return {code:r.status,data:await r.json().catch(()=>null)};
     };
 
+    assert.equal((await api('/workspace',null,admin)).code,403);
+    assert.equal((await api('/workspace',null,officer)).data.access.tier,'officer');
+    assert.equal((await api('/game-roster',null,officer)).data.writable,false);
+    assert.equal((await api('/state',null,officer)).code,403);
+    assert.equal((await api('/interviews/1',{workspace:'live',outcome:'decline'},officer)).code,403);
+    assert.equal((await api('/state',null,hr)).code,200);
+    assert.equal((await api('/officers/'+manager+'/fire',{workspace:'live'},hr)).code,403);
+    assert.equal((await api('/records',null,hr)).code,403);
+    assert.equal((await api('/operations',null,hr)).code,403);
+    assert.equal((await api('/workspace')).data.access.grade,7);
     const {browserStore}=require('../auth/browserStore');
     const {createBrowserSessions}=require('../auth/browserSessions');
     const opts={secret:randomBytes(32),issuer:'local',membership:async ({profile})=>({...profile,roles:['23']})};
@@ -62,7 +87,8 @@ test('live interview decisions wait for a confirmed native save and never announ
     assert.equal(state.sync.nativeRoster,true);
     assert.equal(state.sync.bridge.online,true);
     assert.equal(state.nextBadge,1016);
-    const payload={workspace:'live',outcome:'appoint',department:'LSPD',rank:'Officer',callsign:'270',sex:'M'};
+    const payload={workspace:'live',outcome:'appoint',department:'LSPD',rank:'Officer',callsign:'270',sex:'M',citizenId:'TEST01'};
+    assert.equal((await api('/interviews/1',payload,hr)).code,403);
     const response=await api('/interviews/1',payload);
     assert.equal(response.code,202,JSON.stringify(response));
     assert.equal((await api('/interviews/1',payload)).code,409);

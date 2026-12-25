@@ -15,8 +15,10 @@ stub('../db', db);
 stub('node-fetch', (...args) => service(...args));
 const users = {
     player: { id: '1', inGuild: true, isWhitelisted: true, roles: ['5'] },
-    lead: { id: '2', inGuild: true, isPDLead: true },
-    admin: { id: '3', inGuild: true, isAdmin: true }
+    lead: { id: '2', inGuild: true, isPDLead: true, isPDManagement: true, canManagePD: true },
+    admin: { id: '3', inGuild: true, isAdmin: true },
+    hr: { id: '4', inGuild: true, isPDLead: true, isPDHR: true, canManagePD: true },
+    ems: { id: '5', inGuild: true, isEMSLead: true }
 };
 stub('../middleware/auth', { isAuthenticated(req, res, next) {
     req.user = users[req.get('X-Test-User')];
@@ -96,6 +98,44 @@ test('management scopes leads, validates status, keeps motivation and records re
     assert.deepEqual(steps.slice(-2), ['commit', 'release']);
     connection(async () => [{ affectedRows: 0 }]);
     assert.equal((await request('/management/pd/9', 'lead', { status: 'rejected' }, 'PUT')).status, 409);
+});
+
+test('PD HR reviews applications, only PD management controls the form, and site admins retain other departments', async () => {
+    const decision = { status:'approved', interviewAt:'2099-12-24T00:40' };
+    const toggle = { formName:'pd', isOpen:true };
+    for (const user of ['player','admin','ems']) {
+        assert.equal((await request('/management/pd',user)).status,403);
+        assert.equal((await request('/management/pd/9',user,decision,'PUT')).status,403);
+    }
+    for (const user of ['admin','hr','ems']) {
+        assert.equal((await request('/management/settings/toggle',user,toggle)).status,403);
+    }
+    db.query = async sql => {
+        if (sql.includes('form_settings')) return [[{form_name:'pd'},{form_name:'ems'}]];
+        if (sql.includes('pd_applications')) return [[{id:9,status:'approved'}]];
+        if (sql.includes('decisions')) return [[{application_id:9,payload:'{"action":"appoint"}'}]];
+        if (sql.includes('staff_audit')) return [[{action:'PD application #9 approved'},{action:'EMS application #3 approved'}]];
+        return [[]];
+    };
+    for (const user of ['hr','lead']) {
+        const response=await request('/management/pd',user);
+        assert.equal(response.status,200);
+        assert.equal((await response.json())[0].pdResult.outcome,'appoint');
+    }
+    for (const user of ['hr','lead','admin']) {
+        const settings=await (await request('/management/settings',user)).json();
+        assert.equal(settings.some(item=>item.form_name==='pd'),user==='lead');
+    }
+    const audit=await (await request('/management/audit','admin')).json();
+    assert.deepEqual(audit,[{action:'EMS application #3 approved'}]);
+    connection(async () => [{ affectedRows:1 }]);
+    assert.equal((await request('/management/pd/9','hr',decision,'PUT')).status,200);
+    assert.equal((await request('/management/pd/10','hr',{status:'rejected'},'PUT')).status,200);
+    assert.equal((await request('/management/settings/toggle','lead',toggle)).status,200);
+    assert.equal((await request('/management/settings/toggle','admin',{...toggle,formName:'staff'})).status,200);
+    assert.equal((await request('/management/ems','ems')).status,200);
+    assert.equal((await request('/management/ems','admin')).status,200);
+    assert.equal((await request('/management/ems','hr')).status,403);
 });
 
 test('queue initialization is repeatable and grants roll back on DB failure', async () => {

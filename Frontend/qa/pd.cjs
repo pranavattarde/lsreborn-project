@@ -18,7 +18,9 @@ const fs=require('node:fs')
  const p=await b.newPage({viewport:{width:1366,height:830},serviceWorkers:'block'})
  p.setDefaultTimeout(15000)
  const origin='http://127.0.0.1:4780',base=origin+'/pd',errors=[],external=[],writes=[]
- let disconnected=true,deny=false,notLead=false,mdtDenied=false,reader=false,feedDown=false
+ let disconnected=true,deny=false,notLead=false,mdtDenied=false,feedDown=false,access
+ const reader=process.env.VITE_PD_GAME_READER==='true'
+ const requests=[]
  let writable=false,online=true,conflict=false,jobSync=false
  const slots=structure.map(s=>({...s,state:s.callsign?'available':'reserved',officer:null}))
  const officer={icName:'Test Officer',badge:1017,discordId:'100000000000000011',citizenId:'CIT_TEST11',strikes:1,sex:'M'}
@@ -34,7 +36,7 @@ const fs=require('node:fs')
  const user={id:'100000000000000099',username:'Officer',roles:[],isPDLead:true,isPDManagement:true,inGuild:true}
  p.on('pageerror',e=>{console.log('ERROR',e.message);errors.push(e.message)})
 
- await p.addInitScript(()=>sessionStorage.setItem('lsr.session','test-only'))
+ await p.addInitScript(()=>{if(location.protocol==='http:')sessionStorage.setItem('lsr.session','test-only')})
  await p.route('**/*',async route=>{
   const req=route.request(),u=new URL(req.url()),f=u.pathname
   const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST, PATCH','Access-Control-Allow-Headers':'Authorization, Content-Type'}
@@ -42,10 +44,14 @@ const fs=require('node:fs')
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers})
   if(u.origin!==origin&&!f.startsWith('/api/')){external.push(u.origin);return route.abort()}
   if(f==='/api/auth/me')return json(notLead?{...user,isAdmin:true,isPDManagement:false}:user)
+  if(f==='/api/management/pd'||f==='/api/management/staff'||f==='/api/management/ems')return json([])
+  if(f==='/api/management/settings')return json([{form_name:'pd',is_open:true}])
   if(f.startsWith('/api/pd')){
+   requests.push(f)
+   assert.ok(!f.startsWith('/api/pd-feed/'))
    assert.equal(req.headers().authorization,'Bearer test-only')
    if(deny)return json({message:'Access lost'},403)
-   if(f==='/api/pd/workspace')return json({workspace:'live'})
+   if(f==='/api/pd/workspace')return json({workspace:'live',access})
    if(req.method()!=='GET'){
     const body=req.postDataJSON()
     writes.push({f,method:req.method(),body})
@@ -56,24 +62,21 @@ const fs=require('node:fs')
     }
     return json(f.includes('/mdt')?record:{message:'Saved successfully'})
    }
-   if(f.startsWith('/api/pd-feed/')){
-    assert.equal(u.origin,origin)
-    reader=true
-    if(f==='/api/pd-feed/mdt')return json({mode:writable?'department-edit':'department-read',configured:true,writable,modules:catalog(['General'])})
-    if(f==='/api/pd-feed/mdt/reports/42')return json(record)
-    if(f.startsWith('/api/pd-feed/mdt/'))return json({items:[record],page:1,hasMore:false})
-   }
+   if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
+   if(reader&&f==='/api/pd/mdt')return json({mode:writable?'department-edit':'department-read',configured:true,writable,modules:catalog(['General'])})
    if(f==='/api/pd/game-roster')return feedDown?json({message:'Roster unavailable'},503):
       json({positions,characters,writable,jobSync,updatedAt:new Date().toISOString()})
    if(reader&&f==='/api/pd/state')return json({
-    slots:[{...position,row:5,state:'available',officer:null},slots[2],...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
+    slots:[{...position,row:5,state:'available',officer:null,canAssign:access?.canHire},slots[2],
+    ...(access ? [{...position,row:6,callsign:'109',state:'available',canAssign:false,officer:null},
+       {...slots[0],canManageOfficer:true},{...slots[4],canManageOfficer:false}] : []),
+    ...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
       ...slots[2],department:'BCSO',row,officer:{icName,strikes:0}
     }))],applications:[{id:20,discordId:'200000000000000001',icName:'Test Applicant',submittedAt:new Date().toISOString()}],
     history:[],sync:{...game,game:false,websiteOnly:false,nativeRoster:writable,rosterReady:online,bridge:{online},
       jobSync,reviewCount:characters.filter(c=>c.syncStatus==='review').length}
    })
    if(reader&&f==='/api/pd/records')return json({version:1,tabs:[]})
-   if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
    if(f==='/api/pd/mdt')return json({configured:!disconnected,writable:!disconnected,modules:catalog(['General'])})
    if(f==='/api/pd/mdt/reports/42')return json(record)
    if(f.startsWith('/api/pd/mdt/'))return json({items:[record],page:1,hasMore:false})
@@ -85,7 +88,7 @@ const fs=require('node:fs')
    })
    return json({error:'unhandled '+f},500)
   }
-  const file=path.join(root,f==='/pd'?'index.html':f)
+  const file=path.join(root,['/pd','/job-dashboard'].includes(f)?'index.html':f)
   if(!file.startsWith(root+path.sep)||!fs.existsSync(file))return route.abort()
   return route.fulfill({path:file})
  })
@@ -226,6 +229,60 @@ const fs=require('node:fs')
   assert.equal(writes.at(-1).body.citizenId,'CIT_HIRE')
   assert.deepEqual(errors,[]);assert.equal(writes.length,10)
   console.log('PD live roster, interviews and MDT checks passed. Simulated writes',writes.length)
+  const loadTier=async(tier,grade,hash)=>{
+    const management=tier==='management',hr=tier==='hr',canManage=management||hr
+    Object.assign(user,{canAccessPD:true,isPDManagement:management,isPDHR:hr,isSALE:true,canManagePD:canManage,isPDLead:canManage})
+    access={tier,grade,canManage,canFire:management,canHire:canManage&&grade!==null,canEditRoster:canManage&&grade!==null,canReviewApplications:canManage}
+    await p.goto('about:blank')
+    requests.length=0
+    await go(hash)
+    await p.waitForSelector('.pd-nav')
+  }
+  const noButton=async name=>assert.equal(await p.getByRole('button',{name,exact:true}).count(),0)
+  await loadTier('officer',null,'#management?application=20')
+  await rows.first().waitFor()
+  assert.equal(await p.locator('.pd-nav a').count(),2)
+  assert.equal(await rows.getByRole('button').count(),0)
+  await noButton('Website records');await noButton('Interviews');await noButton('Applications')
+  await tab('mdt');await p.waitForSelector('.pd-results')
+  await noButton('New record')
+  await click('.pd-results button');await p.waitForSelector('.pd-details');await noButton('Edit record')
+  await btn('Close');mdtDenied=true;await btn('Refresh FiveM connection')
+  await p.getByText('MDT access unavailable').waitFor()
+  await tab('roster');await rows.first().waitFor();mdtDenied=false
+  assert.equal(requests.some(f=>['/api/pd/state','/api/pd/records','/api/pd/operations'].includes(f)),false)
+  console.log('Officer direct-link, read-only roster, MDT and missing character checks passed.')
+  positions[0].canEdit=true;positions[2].canEdit=false
+  await loadTier('hr',8,'#operations')
+  await rows.first().waitFor()
+  assert.equal(await p.locator('.pd-nav a').count(),3)
+  await noButton('Website records');await noButton('Edit FiveM position 102')
+  assert.equal(requests.includes('/api/pd/operations'),false)
+  await btn('Edit FiveM position 100');await form.waitFor();await noButton('Clear position');await btn('Cancel')
+  await tab('management');await btn('Officers')
+  assert.equal(await p.getByText('Demo Officer A',{exact:true}).locator('..').locator('..').isDisabled(),true)
+  await p.getByText('Test Officer',{exact:true}).click()
+  assert.equal(await form.locator('option[value="transfer"]').count(),1)
+  assert.equal(await form.locator('option[value="fire"],option[value="strike"]').count(),0)
+  await btn('Cancel');await btn('Interviews 1')
+  await p.getByText('Record result').click();await select(0,'appoint');await select(1,'LSPD');await select(2,'Officer')
+  assert.equal(await form.locator('option[value="109"]').count(),0);await btn('Cancel')
+  await btn('Applications');await p.getByRole('button',{name:'Police Dept'}).waitFor()
+  await noButton('OPEN')
+  await loadTier('hr',null,'#management?application=20')
+  await form.waitFor()
+  assert.equal(await form.locator('option[value="appoint"]').isDisabled(),true)
+  assert.equal(await form.locator('option[value="decline"]').isDisabled(),false)
+  await btn('Cancel')
+  await loadTier('management',13,'#management?officers=1')
+  await p.getByText('Test Officer',{exact:true}).click()
+  assert.equal(await form.locator('option[value="fire"],option[value="strike"]').count(),2)
+  await btn('Cancel')
+  Object.assign(user,{canAccessPD:false,isSALE:false,isPDManagement:false,canManagePD:false,isPDLead:false,isAdmin:true})
+  await p.goto(origin+'/job-dashboard');await p.getByRole('button',{name:'Staff Apps'}).waitFor();await noButton('Police Dept')
+  await go('#management');await p.getByText('Restricted Access').waitFor()
+  assert.deepEqual(errors,[]);assert.equal(writes.length,10)
+  console.log('HR, grade boundaries, management and administrator PD isolation checks passed.')
   return
  }
  await p.waitForSelector('.pd-offline')

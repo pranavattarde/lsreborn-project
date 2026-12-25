@@ -132,10 +132,10 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
 }
 
 export default function Roster() {
-  const { visit, gameReader } = useContext(PDContext);
+  const { visit, gameReader, access } = useContext(PDContext);
   const [source, setSource] = useState(() => gameReader && new URLSearchParams(window.location.hash.split('?')[1]).get('source') === 'characters'
     ? 'characters' : 'positions');
-  const live = gameReader && source !== 'website';
+  const live = !access.management || (gameReader && source !== 'website');
   const { data, loading, error, refresh } = useResource(live ? '/game-roster' : '/state');
   const [selected, select] = useState(null);
   const [message, setMessage] = useState('');
@@ -148,10 +148,13 @@ export default function Roster() {
   return <>
     <div className="pd-title">
       <h2>Department roster</h2>
-      <button type="button" className="pd-link" onClick={() => visit('management')}>Interviews <ArrowRight size={16} /></button>
+      {access.canManage && <button type="button" className="pd-link" onClick={() => visit('management')}>Interviews <ArrowRight size={16} /></button>}
       <Refresh busy={loading} onClick={refresh} label="Refresh roster" />
     </div>
-    {gameReader && <RosterSources source={source} data={live ? data : null} onChange={next => {
+    {live && !access.legacy && access.grade === null && <p role="status" className="pd-warning">
+      Your FiveM police grade is unavailable. Ask PD management to link your Discord account and citizen ID before changing assignments.
+    </p>}
+    {(gameReader || !access.management) && <RosterSources source={source} data={live ? data : null} onChange={next => {
       setMessage('');
       window.history.replaceState({}, '', next === 'characters' ? '#roster?source=characters' : '#roster');
       setSource(next);

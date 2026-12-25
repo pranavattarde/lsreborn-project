@@ -59,12 +59,12 @@ function TestCandidate({ close, created }) {
 }
 
 function Interviews({ applications, ready, choose, create, native }) {
-  const { setPage } = useContext(PDContext);
+  const { setPage, access } = useContext(PDContext);
   return <>
     <div className="pd-toolbar">
       <h3>Interview results</h3>
       {create && <button type="button" className="pd-btn" disabled={!ready} onClick={create}>New test candidate</button>}
-      <button type="button" className="pd-link" onClick={() => setPage('job-dashboard')}>Review applications <ArrowUpRight size={15} /></button>
+      {access.canReviewApplications && <button type="button" className="pd-link" onClick={() => setPage('job-dashboard')}>Review applications <ArrowUpRight size={15} /></button>}
     </div>
     {!applications.length ? <Empty icon={ClipboardCheck} title="No interviews awaiting a result">
       <p>Approved PD applications will appear here as soon as they’re accepted.</p>
@@ -84,7 +84,7 @@ function Interviews({ applications, ready, choose, create, native }) {
 }
 
 function Officers({ slots, ready, game, choose, native }) {
-  const { actorId, gameReader } = useContext(PDContext);
+  const { actorId, gameReader, access } = useContext(PDContext);
   const [query, setQuery] = useState('');
   const occupied = slots.filter(s => s.officer && !(gameReader && isTeamPlaceholder(s)));
   const officers = filterSlots(occupied, { query });
@@ -94,15 +94,17 @@ function Officers({ slots, ready, game, choose, native }) {
       <SearchBox label="Search officers" value={query} onChange={setQuery} />
     </div>
     {gameReader && <p className="pd-caption">{native
-      ? 'Use Management for account links, transfers, strikes and dismissals. Edit service status and units in FiveM positions.'
+      ? access.management ? 'Use Management for account links, transfers, strikes and dismissals. Edit service status and units in FiveM positions.'
+        : 'Link accounts and transfer officers below your grade. Contact PD management for disciplinary actions.'
       : 'Link Discord to manage an imported officer on the website. See Roster for FiveM positions and police characters.'}</p>}
     {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : gameReader && !native ? 'No website officer records' : 'No officers on the roster'} /> :
       <ul className="pd-results">
         {officers.map(slot => {
           const link = canLink(slot);
           const own = actorId === slot.officer.discordId;
-          const enabled = ready && !own && (link || canManage(slot));
-          const label = own ? 'Your record' : link ? (gameReader ? 'Link Discord' : 'Link officer') :
+          const restricted = slot.canManageOfficer === false || (!access.legacy && slot.canManageOfficer !== true);
+          const enabled = ready && !restricted && !own && (link || canManage(slot));
+          const label = own ? 'Your record' : restricted ? 'Restricted' : link ? (gameReader ? 'Link Discord' : 'Link officer') :
             needsGameLink(slot, game) ? 'Link FiveM' : canManage(slot) ? 'Manage' :
               slot.state === 'pending' ? 'Pending' : gameReader ? 'Needs review' : 'Reserved';
           return <li key={slotKey(slot)}>
@@ -123,6 +125,7 @@ function Officers({ slots, ready, game, choose, native }) {
 }
 
 function Activity({ history, success }) {
+  const { access } = useContext(PDContext);
   const { submit, pending, error } = useCommand();
   if (!history.length) return <Empty icon={History} title="No management activity yet" />;
   return <>
@@ -143,7 +146,7 @@ function Activity({ history, success }) {
         </div>
         {Object.keys(integrations).map(key => event.issues?.[key] &&
           <p key={key} className="pd-warning">{integrations[key]} · {issueHelp[event.issues[key]] || event.issues[key]}</p>)}
-        {Object.values(event.delivery || {}).includes('blocked') && <button className="pd-link"
+        {access.management && Object.values(event.delivery || {}).includes('blocked') && <button className="pd-link"
           disabled={pending} onClick={() => submit('/events/' + encodeURIComponent(event.id) + '/retry', {}, success)}>
           Retry blocked deliveries
         </button>}
@@ -157,7 +160,7 @@ function Activity({ history, success }) {
 }
 
 export default function Management() {
-  const { actorId, visit, gameReader } = useContext(PDContext);
+  const { actorId, visit, gameReader, access } = useContext(PDContext);
   const { data, loading, error, refresh } = useResource('/state');
   const [creating, setCreating] = useState(false);
   const [selected, choose] = useState(historyTarget);
@@ -170,7 +173,7 @@ export default function Management() {
   const waiting = native ? !ready : !!data?.sync.bridge && !data.sync.bridge.online;
   const game = !native && data?.sync.game;
   const found = (application && application.discordId !== actorId) ||
-    (slot && slot.officer?.discordId !== actorId && (canLink(slot) || canManage(slot)));
+    (slot && (access.legacy || slot.canManageOfficer === true) && slot.officer?.discordId !== actorId && (canLink(slot) || canManage(slot)));
   function close() {
     choose(null);
     if (window.location.hash.includes('?')) window.history.replaceState({}, '', '#management');
@@ -197,6 +200,9 @@ export default function Management() {
     <Problem error={error} retry={refresh} />
     {data && <>
       <Connections sync={data.sync} />
+      {gameReader && !access.legacy && (access.grade === null
+        ? <p role="status" className="pd-warning">We couldn’t verify your rank. Check your Discord username on the roster and make sure your rank matches the MDT. You can still decline interviews.</p>
+        : <p className="pd-caption">{access.rank || 'PD'} · Grade {access.grade}. You can only assign positions and manage officers below your rank.</p>)}
       {gameReader && data.sync.jobSync && Number.isInteger(data.sync.reviewCount) && <div className="pd-toolbar pd-job-review">
         <p>{data.sync.reviewCount === 0 ? 'No character conflicts' :
           data.sync.reviewCount + (data.sync.reviewCount === 1 ? ' police character needs review' : ' police characters need review')}</p>

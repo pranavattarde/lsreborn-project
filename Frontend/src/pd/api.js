@@ -5,7 +5,7 @@ const api = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '') + '/
 export const PDContext = createContext(null);
 
 export function useRequest() {
-  const { revoke, setMdtIssue, workspace, gameReader } = useContext(PDContext);
+  const { revoke, setMdtIssue, workspace } = useContext(PDContext);
   return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
     const token = getAuthToken();
     const identity = sessionId() || token;
@@ -14,10 +14,8 @@ export function useRequest() {
       revoke();
       throw new Error('Please sign in again.');
     }
-    // Direct reads stay on the VPS. All edits and the roster pass through
-    // the central session, role and personnel checks on the application API.
-    const liveRead = gameReader && method === 'GET' && /^\/mdt(?:\/[^/?]+)?(?:\?|$)/.test(path);
-    const response = await authFetch((liveRead ? '/api/pd-feed' : api) + path, {
+    // The central API checks character and role permissions on every request.
+    const response = await authFetch(api + path, {
       method, cache: 'no-store', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
@@ -27,7 +25,7 @@ export function useRequest() {
       body: body ? JSON.stringify(workspace ? { ...body, workspace } : body) : undefined,
     });
     const data = await response.json().catch(() => null);
-    const mdtDenied = path.startsWith('/mdt') && ['actor_unavailable', 'read_only'].includes(data?.code);
+    const mdtDenied = path.startsWith('/mdt') && ['actor_unavailable', 'read_only', 'denied'].includes(data?.code);
     if ((sessionId() || getAuthToken()) !== identity || response.status === 401 || (response.status === 403 && !mdtDenied)) {
       revoke();
       throw new Error('Your access has changed. Sign in again to check your role.');
@@ -42,7 +40,7 @@ export function useRequest() {
     }
     if (!data) throw new Error('The department service returned an unexpected response.');
     return data;
-  }, [revoke, setMdtIssue, workspace, gameReader]);
+  }, [revoke, setMdtIssue, workspace]);
 }
 
 export function errorText(error, isWrite = false) {

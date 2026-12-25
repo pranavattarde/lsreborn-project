@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, LogIn, LogOut, Menu, User, X } from 'lucide-react';
+import { canOpenPD, canReviewDepartments } from '../pd/access';
 
 const navigation = ['home', 'apply', 'rules', 'life-at-lsr', 'news', 'queue', 'store'];
 
@@ -7,9 +8,11 @@ export default function Header({ page, active, titles, user, canReview, navigate
   const [menu, setMenu] = useState(false);
   const toggle = useRef(null);
   const home = page === 'home';
-  const jobs = user?.isAdmin || user?.isPDLead || user?.isEMSLead;
+  const jobs = canReviewDepartments(user);
+  const police = canOpenPD(user);
   const role = !user ? 'Signed out' : !user.inGuild ? 'Outside Discord server' :
-    user.isAdmin ? 'Administrator' : user.isStaff ? 'Staff' : jobs ? 'Department lead' :
+    user.isAdmin ? 'Administrator' : user.isStaff ? 'Staff' : user.isPDManagement ? 'PD management' :
+      user.isPDHR ? 'PD human resources' : police ? 'Police officer' : jobs ? 'Department lead' :
       user.isWhitelisted ? 'Whitelisted' : 'Member';
 
   useEffect(() => {
@@ -52,7 +55,7 @@ export default function Header({ page, active, titles, user, canReview, navigate
           <div><b>{user?.username || 'Guest'}</b><small>{role}</small></div>
         </div>
         <div className="menu-pages">{navigation.map(link)}{canReview && link('dashboard')}</div>
-        {jobs && <div className="extra-links">{user?.isPDManagement && link('pd')}{link('job-dashboard')}</div>}
+        {(jobs || police) && <div className="extra-links">{police && link('pd')}{jobs && link('job-dashboard')}</div>}
         <div className="menu-settings">
           <button onClick={() => {
             setMenu(false);
