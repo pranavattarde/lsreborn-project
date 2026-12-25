@@ -22,7 +22,6 @@ function announcement(e) {
         : 'Thank you for attending the police interview. Your application was unsuccessful this time. Please contact PD management for feedback.';
     const fields = e.badge ? [
         { name: 'Department', value: e.department, inline:true },
-        { name: 'Callsign', value: e.callsign, inline:true },
         { name: 'Badge', value:'#' + e.badge, inline:true },
     ] : [];
     return {

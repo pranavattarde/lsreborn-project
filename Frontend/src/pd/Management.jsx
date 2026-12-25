@@ -1,8 +1,9 @@
 import { useContext, useState } from 'react';
 import { ArrowUpRight, ChevronRight, ClipboardCheck, History, Users } from 'lucide-react';
 import { PDContext, useCommand, useResource } from './api';
-import { canLink, canManage, filterSlots, localDate, slotKey } from './rosterModel';
+import { canLink, canManage, filterSlots, localDate, needsGameLink, slotKey } from './rosterModel';
 import { Connections } from './Roster';
+import EditOfficer from './EditOfficer';
 import Personnel from './Personnel';
 import { Drawer, Empty, Problem, Refresh, SearchBox, Status, Success } from './shared';
 
@@ -81,7 +82,7 @@ function Interviews({ applications, ready, choose, create }) {
   </>;
 }
 
-function Officers({ slots, ready, choose }) {
+function Officers({ slots, ready, game, choose }) {
   const { actorId } = useContext(PDContext);
   const [query, setQuery] = useState('');
   const occupied = slots.filter(s => s.officer);
@@ -104,7 +105,8 @@ function Officers({ slots, ready, choose }) {
                 <small>{slot.department} · {slot.rank} · {slot.callsign || 'No callsign'} {slot.officer.badge && '· Badge #' + slot.officer.badge}</small>
               </div>
               <span className="pd-strikes" data-level={slot.officer.strikes}>{slot.officer.strikes}/3 strikes</span>
-              <span className="pd-link">{own ? 'Your record' : link ? 'Link officer' : canManage(slot) ? 'Manage' : slot.state === 'pending' ? 'Pending' : 'Reserved'}
+              <span className="pd-link">{own ? 'Your record' : link ? 'Link officer' : needsGameLink(slot, game) ? 'Link FiveM' :
+                canManage(slot) ? 'Manage' : slot.state === 'pending' ? 'Pending' : 'Reserved'}
                 {enabled && <ChevronRight size={15} />}</span>
             </button>
           </li>;
@@ -121,7 +123,7 @@ function Activity({ history, success }) {
     <ol className="pd-activity">
     {history.map(event => <li key={event.id}>
       <div>
-        <strong>{event.icName} · {labels[event.action] || event.action}</strong>
+        <strong>{event.icName} · {event.syncExisting ? 'FiveM character linked' : labels[event.action] || event.action}</strong>
         <p className="pd-caption">{[
           event.department, event.rank, event.callsign, event.badge && '#' + event.badge,
           event.action === 'strike' && event.strikes + '/3 strikes'
@@ -157,6 +159,7 @@ export default function Management() {
   const slot = selected?.position && data?.slots.find(row => slotKey(row) === selected.position);
   const application = selected?.application && data?.applications.find(a => String(a.id) === selected.application);
   const ready = data?.sync.rosterReady;
+  const waiting = !!data?.sync.bridge && !data.sync.bridge.online;
   const found = (application && application.discordId !== actorId) ||
     (slot && slot.officer?.discordId !== actorId && (canLink(slot) || canManage(slot)));
   function close() {
@@ -194,7 +197,7 @@ export default function Management() {
         )}
       </div>
       {tab === 'Interviews' && <Interviews applications={data.applications} create={data.websiteOnly ? () => setCreating(true) : null} ready={ready} choose={select} />}
-      {tab === 'Officers' && <Officers slots={data.slots} ready={ready} choose={select} />}
+      {tab === 'Officers' && <Officers slots={data.slots} ready={ready && !waiting} game={data.sync.game} choose={select} />}
       {tab === 'Activity' && <Activity history={data.history} success={success} />}
       {creating && <TestCandidate close={() => setCreating(false)} created={result => {
         setCreating(false);
@@ -202,8 +205,10 @@ export default function Management() {
         refresh();
       }} />}
       {selected && !found && <p role="alert" className="pd-warning">The selected record is no longer available for action.</p>}
-      {ready && found && <Personnel websiteOnly={data.websiteOnly} application={application} slot={slot} slots={data.slots} sop={data.sop}
-        success={success} close={close} reload={reload} />}
+      {ready && found && (!slot || !waiting) && (slot && needsGameLink(slot, data.sync.game)
+        ? <EditOfficer slot={slot} data={data} close={close} success={success} />
+        : <Personnel waiting={waiting} websiteOnly={data.websiteOnly} game={data.sync.game} application={application} slot={slot} slots={data.slots} sop={data.sop}
+            success={success} close={close} reload={reload} />)}
     </>}
   </>;
 }

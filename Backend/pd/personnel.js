@@ -14,6 +14,13 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 function requireThat(condition, publicMessage, status = 409) {
     if (!condition) throw Object.assign(new Error(publicMessage), { publicMessage, status });
 }
+function checkedCitizenId(value, discordId, officers, websiteOnly) {
+    const id = text(value);
+    requireThat(citizen(id) && (websiteOnly || !/^WEB_\d{17,20}$/i.test(id)), 'Enter the correct FiveM citizen ID.', 400);
+    requireThat(!officers.some(o => o.discordId !== discordId && o.citizenId?.toUpperCase() === id.toUpperCase()),
+        'This character belongs to another officer.');
+    return id;
+}
 
 // Only rank/slot metadata ships with the application. An unavailable feed never
 // turns the absence of a person in that metadata into a vacancy.
@@ -73,8 +80,13 @@ function nextBadge(rows, officers, cursor) {
     return badge;
 }
 
-function decision({ action, body, actorId, subject, application, rows, officers, pending, cursor }) {
-    requireThat(['appoint', 'decline', 'strike', 'transfer', 'fire', 'link', 'overturn', 'assign', 'correct'].includes(action), 'Invalid decision.', 400);
+function decision({ action, body, actorId, subject, application, rows, officers, pending, cursor,
+    gameEnabled = true, websiteOnly = false }) {
+    requireThat(['appoint', 'decline', 'strike', 'transfer', 'fire', 'link', 'overturn', 'assign', 'correct', 'sync'].includes(action), 'Invalid decision.', 400);
+    if (!websiteOnly && !gameEnabled) {
+        requireThat(body.citizenId == null || (typeof body.citizenId === 'string' && !body.citizenId.trim()),
+            'FiveM sync is off. Leave the citizen ID blank.', 400);
+    }
     const interview = action === 'appoint' || action === 'decline';
     if (interview) requireThat(application?.status === 'approved', 'Only approved PD applications can receive an interview result.');
     const discordId = interview ? application.discord_id : ['link','assign'].includes(action) ? body.discordId : subject;
@@ -100,17 +112,24 @@ function decision({ action, body, actorId, subject, application, rows, officers,
     const matches = s => s.callsign === body.callsign && s.rank === body.rank && s.department === body.department;
     const target = slots.find(matches);
     const source = rows.find(matches);
+    if (action === 'sync') {
+        requireThat(!websiteOnly && gameEnabled, 'FiveM sync is not configured.', 503);
+        const slot = slots.find(s => s.state === 'occupied' && s.callsign === body.source && s.officer?.discordId === discordId);
+        requireThat(slot && current.citizenId === null, 'Choose a current officer without a FiveM link. Refresh the roster.');
+        // Link only the latest assignment. Never replay the original interview or subsequent changes.
+        return { ...event, ...current, row:slot.row, action:'link', syncExisting:true,
+            citizenId:checkedCitizenId(body.citizenId, discordId, officers, false) };
+    }
     if (['appoint','transfer','link','assign'].includes(action)) {
         requireThat(target?.callsign && (action === 'link' ? target.state === 'reserved' : target.state === 'available'),
             'This rank or callsign is unavailable. Refresh the roster and choose an open slot.');
     }
     if (['appoint','link','assign'].includes(action)) {
-        const citizenId = text(body.citizenId);
-        requireThat(citizen(citizenId), 'Enter the correct FiveM citizen ID.', 400);
-        requireThat(!current?.callsign && (!current || current.citizenId === citizenId),
+        const citizenId = websiteOnly || gameEnabled
+            ? checkedCitizenId(body.citizenId, discordId, officers, websiteOnly)
+            : current?.citizenId ?? null;
+        requireThat(!current?.callsign && (!current?.citizenId || current.citizenId === citizenId),
             'This Discord account is already appointed or is linked to another character.');
-        requireThat(!officers.some(o => o.discordId !== discordId && o.citizenId.toUpperCase() === citizenId.toUpperCase()),
-            'This character belongs to another officer.');
         requireThat(!rows.some(r => r.discordId === discordId && (action !== 'link' || r !== source)),
             'This Discord account already appears on the roster.');
         event.citizenId = citizenId;
@@ -133,6 +152,7 @@ function decision({ action, body, actorId, subject, application, rows, officers,
         const previous = slots.find(s => s.state === 'occupied' && s.officer?.discordId === discordId);
         requireThat(current?.callsign && previous && body.expectedCallsign === current.callsign
             && body.expectedStrikes === current.strikes, 'The officer record changed. Refresh and review it before proceeding.');
+        requireThat(websiteOnly || !gameEnabled || current.citizenId, 'Link this officer to FiveM before changing the assignment.');
         Object.assign(event, current, { row: previous.row, previous: { ...current, row: previous.row } });
         if (action === 'transfer') requireThat(['M','F'].includes(event.sex), 'Complete the officer sex field before transferring.');
         if (['correct','transfer'].includes(action) && body.icName !== undefined) {

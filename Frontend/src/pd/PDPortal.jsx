@@ -27,6 +27,7 @@ function Workspace({ children }) {
   if (error) return <Problem error={error} retry={refresh} />;
   return <PDContext.Provider value={{ ...ctx, workspace: data.workspace }}>
     {data.workspace === 'website' && <p className="pd-mode"><i />Website testing <span>PD changes stay here. FiveM, Discord and Google Sheets are disconnected.</span></p>}
+    {data.workspace === 'department' && <p className="pd-mode"><i />Live department <span>Interview results and dismissals queue public Discord notices. FiveM sync is off.</span></p>}
     {children}
   </PDContext.Provider>;
 }

@@ -60,15 +60,15 @@ function Overview({ officers, pending }) {
   </dl>;
 }
 
-function NoOfficers({ websiteOnly }) {
-  const { visit } = useContext(PDContext);
+function NoOfficers() {
+  const { visit, workspace } = useContext(PDContext);
   return <Empty icon={Users} title="No active officers">
-    <p>{websiteOnly ? 'Assign an officer in Roster or record a successful interview in Management.'
+    <p>{workspace !== 'live' ? 'Assign an officer in Roster or record a successful interview in Management.'
       : 'Check the roster connection and link an officer before recording duty or requests.'}</p>
     <button type="button" className="pd-link" onClick={() => visit('roster')}>
       View roster <ArrowRight size={16} />
     </button>
-    {websiteOnly && <button type="button" className="pd-link" onClick={() => visit('management')}>
+    {workspace !== 'live' && <button type="button" className="pd-link" onClick={() => visit('management')}>
       Open interviews <ArrowRight size={16} />
     </button>}
   </Empty>;
@@ -79,7 +79,7 @@ function Duty({ data, now, success }) {
   const [filter, setFilter] = useState('');
   const { submit, pending, error } = useCommand();
   const { officers, inactivityDays } = data;
-  if (!officers.length) return <NoOfficers websiteOnly={data.websiteOnly} />;
+  if (!officers.length) return <NoOfficers />;
   const visible = officers.filter(o => (!filter || dutyState(o) === filter)
     && matches(query, o.icName, o.department, o.rank, o.callsign, o.badge));
   function toggle(o) {
@@ -306,7 +306,7 @@ function Requests({ data, success }) {
     .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
   const close = () => setSelected(null);
   const saved = result => { close(); success(result); };
-  if (!data.officers.length && !data.requests.length) return <NoOfficers websiteOnly={data.websiteOnly} />;
+  if (!data.officers.length && !data.requests.length) return <NoOfficers />;
   return <>
     <div className="pd-toolbar pd-ops-tools">
       <h3>Officer requests</h3>
@@ -364,22 +364,19 @@ function Government({ data, success }) {
   const [confirm, setConfirm] = useState(false);
   const { submit, pending, error } = useCommand();
   const live = data.websiteOnly === false && data.government?.enabled;
-  const disabled = !data.websiteOnly && !live;
   const messages = data.messages.filter(m => matches(query, m.type, m.title, m.target, m.body, m.status));
   return <>
     <div className="pd-toolbar pd-ops-tools">
       <h3>Government bot</h3>
       <SearchBox label="Search activity" value={query} onChange={setQuery} />
-      <button type="button" className="pd-secondary" disabled={pending || disabled}
+      <button type="button" className="pd-secondary" disabled={pending}
         onClick={data.websiteOnly ? () => submit('/operations/scan', {}, success) : () => setConfirm({})}>
         <BellRing size={16} />{pending ? 'Checking…' : 'Check reminders'}
       </button>
     </div>
-    {disabled ? <p className="pd-warning">The Government bot is disabled.
-      {data.government?.issue && data.government.issue !== 'disabled' && ' Check the configuration · ' + botIssue(data.government.issue)}
-    </p> : <p className="pd-caption">{data.websiteOnly
+    <p className="pd-caption">{data.websiteOnly
       ? 'Website previews only. Check upcoming interviews and inactivity without sending messages or changing roles.'
-      : 'Check inactivity now. Interview reminders run automatically ' + data.government.reminderMinutes + ' minutes before the appointment.'}</p>}
+      : 'Check inactivity now. Interview reminders run automatically ' + data.government.reminderMinutes + ' minutes before the appointment.'}</p>
     <Problem error={error} write />
     {confirm && live && <ConfirmBotAction retry={confirm.retry} close={() => setConfirm(false)} success={success} />}
     {!messages.length ? <Empty icon={Bot} title={query ? 'No matching activity' : 'No bot activity yet'}>
@@ -407,7 +404,9 @@ function Government({ data, success }) {
 
 export default function Operations() {
   const { data, error, loading, refresh } = useResource('/operations');
-  const [tab, setTab] = useState('duty');
+  const [selected, setTab] = useState('duty');
+  const showBot = data?.websiteOnly || data?.government?.enabled;
+  const tab = selected === 'bot' && !showBot ? 'duty' : selected;
   const [message, setMessage] = useState('');
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -432,7 +431,7 @@ export default function Operations() {
     {data && <>
       <Overview officers={data.officers} pending={pending} />
       <div className="pd-departments pd-ops-tabs" role="group" aria-label="Operations views">
-        {Object.entries(tabs).map(([id, title]) => <button type="button" key={id}
+        {Object.entries(tabs).filter(([id]) => id !== 'bot' || showBot).map(([id, title]) => <button type="button" key={id}
           aria-pressed={tab === id} aria-label={title} onClick={() => { setTab(id); setMessage(''); }}>
           <strong>{title}</strong>{id === 'requests' && pending > 0 && <span>{pending}</span>}
         </button>)}

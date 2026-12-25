@@ -78,12 +78,12 @@ async function summary(conn,actorId){
     const start=new Map();
     for(const record of await rows(conn,'SELECT payload FROM '+table('decisions')+' ORDER BY seq_no DESC')){
         const event=JSON.parse(record.payload);
-        if(['appoint','link'].includes(event.action)&&!start.has(event.discordId))start.set(event.discordId,Date.parse(event.createdAt));
+        if(!event.syncExisting&&['appoint','link'].includes(event.action)&&!start.has(event.discordId))start.set(event.discordId,Date.parse(event.createdAt));
     }
     const officers=members.map(m=>{
         const uid=m.discord_id, stats=totals.find(t=>t.discord_id===uid), active=duty.find(r=>r.active_id===uid);
         const onLeave=positions.find(s=>s.callsign===m.callsign)?.status==='Leave'||forms.some(f=>f.discordId===uid&&f.type==='leave'&&f.status==='approved'&&f.startDate<=today()&&f.endDate>=today());
-        const days=Math.floor((Date.now()-Math.max(start.get(uid)||0,Number(stats?.last_end||0)))/day);
+        const days=Math.floor((Date.now()-(Math.max(start.get(uid)||0,Number(stats?.last_end||0))||Date.now()))/day);
         return {discordId:uid,icName:m.ic_name,department:m.department,rank:m.rank_name,callsign:m.callsign,badge:m.badge,strikes:m.strikes,
             onDutySince:active?date(Number(active.started_ms)):null,lastDutyAt:stats?.last_end?date(Number(stats.last_end)):null,
             minutes:Math.floor(Number(stats?.duration||0)/60000),shifts:Number(stats?.completed||0),onLeave,
@@ -104,6 +104,7 @@ function officer(ctx,discordId){
     const target=ctx.officers.find(o=>o.discordId===discordId&&o.callsign);
     requireThat(target,'Choose an active officer. Refresh to see current assignments.');
     requireThat(!ctx.pending.some(e=>e.discordId===discordId),'This officer has a pending game update.');
+    requireThat(websiteOnly || !delivery.gameConfigured() || target.citizenId,'Link this officer to FiveM before managing their records.');
     return target;
 }
 async function duty(ctx,actorId,body){
@@ -174,7 +175,6 @@ async function review(ctx,actorId,body,key){
         if(item.startDate<=today())requireThat(!(await rows(conn,'SELECT id FROM '+shifts+' WHERE active_id=?',[item.discordId])).length,
             'End the current shift before approving leave.');
     }else if(approve){
-        if(!websiteOnly)requireThat(delivery.gameConfigured(),'The game bridge is not configured.',503);
         const target=movements.includes(item.type)?validateTarget(ctx,o,item):{};
         await storage.change(ctx,{actorId,subject:item.discordId,action:item.type==='appeal'?'overturn':'transfer',
             body:{...target,expectedCallsign:item.expectedCallsign,expectedStrikes:item.expectedStrikes,reason:item.decisionReason}});

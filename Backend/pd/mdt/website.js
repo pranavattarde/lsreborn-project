@@ -5,6 +5,8 @@
 const express = require('express');
 const { catalog } = require('./catalog');
 const { validate, missing, invalid, conflict, MdtError } = require('./store');
+const {workspace,table} = require('../workspace');
+const records=table('mdt_records'), revisions=table('mdt_revisions'), orderIndex=table('mdt_sort');
 const size = 24;
 const text = (key, label, maxLength, required = false) =>
     ({ key, label, maxLength, required, type: maxLength > 255 ? 'textarea' : 'text' });
@@ -111,21 +113,21 @@ function form(section, body, editing) {
 async function initialize(db) {
     const engine = db.isPostgres ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
     const largeText = db.isPostgres ? 'TEXT' : 'MEDIUMTEXT';
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_web_mdt_records (
+    await db.query(`CREATE TABLE IF NOT EXISTS ${records} (
         id ${db.isPostgres ? 'SERIAL' : 'INT AUTO_INCREMENT'} PRIMARY KEY,
         section VARCHAR(16) NOT NULL, record_key VARCHAR(160), revision INT NOT NULL,
         archived SMALLINT NOT NULL, updated_ms BIGINT NOT NULL,
         payload ${largeText} NOT NULL, searchable ${largeText} NOT NULL,
         UNIQUE (section,record_key)
-        ${db.isPostgres ? '' : ', INDEX pd_web_mdt_sort (section,archived,updated_ms,id)'}
+        ${db.isPostgres ? '' : ', INDEX '+orderIndex+' (section,archived,updated_ms,id)'}
     )${engine}`);
-    if (db.isPostgres) await db.query(`CREATE INDEX IF NOT EXISTS pd_web_mdt_sort
-        ON pd_web_mdt_records (section,archived,updated_ms,id)`);
-    await db.query(`CREATE TABLE IF NOT EXISTS pd_web_mdt_revisions (
+    if (db.isPostgres) await db.query(`CREATE INDEX IF NOT EXISTS ${orderIndex}
+        ON ${records} (section,archived,updated_ms,id)`);
+    await db.query(`CREATE TABLE IF NOT EXISTS ${revisions} (
         record_id INT NOT NULL, revision INT NOT NULL, actor_id VARCHAR(20) NOT NULL,
         actor_name VARCHAR(100) NOT NULL, changed_ms BIGINT NOT NULL, operation VARCHAR(16) NOT NULL,
         changes ${largeText} NOT NULL, PRIMARY KEY (record_id,revision),
-        FOREIGN KEY (record_id) REFERENCES pd_web_mdt_records(id)
+        FOREIGN KEY (record_id) REFERENCES ${records}(id)
     )${engine}`);
 }
 
@@ -138,14 +140,14 @@ function details(row) {
     const { create, edit = create } = specs[row.section];
     const data = JSON.parse(row.payload);
     const fields = new Map([...create, ...edit].map(f => [f.key, f.label]));
-    return { ...summary(row), version: String(row.revision), workspace: 'website',
+    return { ...summary(row), version: String(row.revision), workspace,
         values: Object.fromEntries(edit.map(f => [f.key, data[f.key] || ''])),
         details: [...fields].filter(([key]) => data[key]).map(([key, label]) => ({ label, value: data[key] })) };
 }
 
 async function one(conn, section, id, lock = false) {
     if (!validId(id)) throw missing();
-    const [rows] = await conn.query('SELECT * FROM pd_web_mdt_records WHERE id=? AND section=?' +
+    const [rows] = await conn.query('SELECT * FROM '+records+' WHERE id=? AND section=?' +
         (lock ? ' FOR UPDATE' : ''), [id, section]);
     if (!rows.length) throw missing();
     return rows[0];
@@ -169,7 +171,7 @@ async function list(db, section, query) {
         search = ' AND (' + match + '>0 OR id=?)';
         args.push(q.trim(), validId(q.trim().replace(/^#/, '')) ? Number(q.trim().replace(/^#/, '')) : 0);
     }
-    const [rows] = await db.query('SELECT id,section,revision,archived,updated_ms,payload FROM pd_web_mdt_records ' +
+    const [rows] = await db.query('SELECT id,section,revision,archived,updated_ms,payload FROM '+records+' ' +
         'WHERE section=? AND archived=?' + search + ' ORDER BY updated_ms DESC,id DESC LIMIT ' +
         (size + 1) + ' OFFSET ' + (page - 1) * size, args);
     return { items: rows.slice(0, size).map(summary), page, hasMore: rows.length > size };
@@ -179,7 +181,7 @@ async function history(db, section, id, page) {
     await one(db, section, id);
     const labels = new Map([...specs[section].create, ...(specs[section].edit || [])].map(f => [f.key, f.label]));
     labels.set('addendum', 'Signed addendum');
-    const [rows] = await db.query(`SELECT * FROM pd_web_mdt_revisions WHERE record_id=?
+    const [rows] = await db.query(`SELECT * FROM ${revisions} WHERE record_id=?
         ORDER BY revision DESC LIMIT 11 OFFSET ` + (page - 1) * 10, [id]);
     return { items: rows.slice(0, 10).map(r => ({
         revision: r.revision, operation: r.operation, actor: r.actor_name, actorId: r.actor_id,
@@ -189,7 +191,7 @@ async function history(db, section, id, page) {
 }
 
 async function save(conn, db, section, id, actor, body) {
-    if (!body || body.workspace !== 'website') {
+    if (!body || body.workspace !== workspace) {
         throw new MdtError(409, 'workspace', 'Reload the terminal to confirm the current workspace before saving.');
     }
     const archive = Object.hasOwn(body, 'archived');
@@ -208,7 +210,7 @@ async function save(conn, db, section, id, actor, body) {
     delete data.addendum;
     for (const [field, target] of Object.entries(linkFields)) {
         if (changes[field]) {
-            const [links] = await conn.query('SELECT id FROM pd_web_mdt_records WHERE id=? AND section=? AND archived=0 FOR UPDATE',
+            const [links] = await conn.query('SELECT id FROM '+records+' WHERE id=? AND section=? AND archived=0 FOR UPDATE',
                 [changes[field], target]);
             if (!links.length) throw invalid('Choose an existing active ' + (target === 'reports' ? 'report' : 'case') + ' number.');
         }
@@ -222,15 +224,15 @@ async function save(conn, db, section, id, actor, body) {
     const searchable = Object.values(data).join(' ');
     const args = [body.archived ? null : natural, revision, body.archived ? 1 : 0, now, JSON.stringify(data), searchable];
     if (id) {
-        await conn.query(`UPDATE pd_web_mdt_records SET record_key=?,revision=?,archived=?,updated_ms=?,
+        await conn.query(`UPDATE ${records} SET record_key=?,revision=?,archived=?,updated_ms=?,
             payload=?,searchable=? WHERE id=?`, [...args, id]);
     } else {
-        const [result] = await conn.query(`INSERT INTO pd_web_mdt_records
+        const [result] = await conn.query(`INSERT INTO ${records}
             (record_key,revision,archived,updated_ms,payload,searchable,section) VALUES (?,?,?,?,?,?,?)` +
             (db.isPostgres ? ' RETURNING id' : ''), [...args, section]);
         id = String(result.insertId);
     }
-    await conn.query(`INSERT INTO pd_web_mdt_revisions
+    await conn.query(`INSERT INTO ${revisions}
         (record_id,revision,actor_id,actor_name,changed_ms,operation,changes) VALUES (?,?,?,?,?,?,?)`,
     [id, revision, actor.id, String(actor.username || actor.id).slice(0, 100), now, operation, JSON.stringify(changes)]);
     return details({ id, section, revision, archived: !!body.archived, updated_ms: now, payload: JSON.stringify(data) });

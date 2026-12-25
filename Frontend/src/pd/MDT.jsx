@@ -24,9 +24,12 @@ function when(value) {
 export default function MDT() {
   const { data, error, loading, refresh } = useResource('/mdt');
   const [current, setCurrent] = useState('');
-  const { visit } = useContext(PDContext);
+  const { visit, workspace } = useContext(PDContext);
   const active = data?.modules.find(m => m.key === current) || data?.modules[0];
   const local = data?.mode === 'website';
+  if (data && local !== (workspace !== 'live')) return <p role="alert" className="pd-warning">
+    The MDT connection changed. Reload the portal before continuing.
+  </p>;
   return <>
     <div className="pd-title">
       <h2>Mobile Data Terminal</h2>
@@ -36,7 +39,7 @@ export default function MDT() {
       <Refresh onClick={refresh} busy={loading} label={local ? 'Refresh website MDT' : 'Refresh FiveM connection'} />
     </div>
     {local && <p className="pd-mdt-note"><Database size={18} aria-hidden />
-      PD managers share these records on the website. Changes stay here and won’t be sent to FiveM or Discord.
+      PD managers share these MDT records on the website. MDT changes stay here and won’t be sent to FiveM or Discord.
     </p>}
     {loading && <Status label="Checking the MDT connection" />}
     <Problem error={error} retry={refresh} />
@@ -143,6 +146,7 @@ function Records({ module, writable, local }) {
 }
 
 function RecordDialog({ path, module, dialog, edit, close, onSave, local }) {
+  const { workspace } = useContext(PDContext);
   const [saved, setSaved] = useState(null);
   const [id, setId] = useState(dialog.id);
   const [editing, setEditing] = useState(dialog.mode === 'create');
@@ -164,6 +168,13 @@ function RecordDialog({ path, module, dialog, edit, close, onSave, local }) {
     setLogOpen(false);
     refresh();
   }
+  // Game records have no workspace tag. The two website databases use
+  // independent record IDs, so checking the storage mode alone is insufficient.
+  if (record && (record.workspace ?? 'live') !== workspace) {
+    return <Drawer title="Workspace changed" eyebrow={module.label} onClose={close}>
+      <p role="alert">Reload the portal before opening or editing this record.</p>
+    </Drawer>;
+  }
   if (editing) {
     return <Editor module={module} record={record} endpoint={endpoint || path}
       close={close} cancel={() => record ? setEditing(false) : close()}
@@ -173,7 +184,7 @@ function RecordDialog({ path, module, dialog, edit, close, onSave, local }) {
     {loading && <Status label="Opening record" />}
     <Problem error={error} retry={refresh} />
     <Success message={saved && (local ? 'Saved to the website MDT.' : 'Record saved to the MDT.')} />
-    {record && local !== (record.workspace === 'website') ? <p role="alert">The MDT connection changed. Close this record and refresh the terminal.</p> : record && <>
+    {record && <>
       <div className="pd-toolbar">
         <span className="pd-caption">#{record.id} {record.updatedAt && '· ' + when(record.updatedAt)}{record.archived && ' · Archived'}</span>
         {edit && !record.archived && <button type="button" className="pd-btn" disabled={archiveCommand.pending}
@@ -240,7 +251,7 @@ function ArchiveRecord({ record, endpoint, save, reload, command }) {
       <p>{verb} this record for all PD managers? Its history will be kept.</p>
       <div className="pd-actions">
         <button type="button" className="pd-secondary" disabled={pending} onClick={() => submit(endpoint, {
-          workspace: 'website', archived: !record.archived, version: record.version
+          archived: !record.archived, version: record.version
         }, save, 'PATCH')}>{pending ? 'Saving…' : verb + ' record'}</button>
         <button type="button" className="pd-link" disabled={pending} onClick={() => setConfirm(false)}>Cancel</button>
       </div>
@@ -258,13 +269,12 @@ function Editor({ module, record, endpoint, close, cancel, saved, reload, local 
   function save(event) {
     event.preventDefault();
     const body = record ? { values, version: record.version } : { values };
-    if (local) body.workspace = 'website';
     submit(endpoint, body, saved, record ? 'PATCH' : 'POST');
   }
   return <Drawer title={record ? 'Edit record' : 'New record'} eyebrow={module.label}
     onClose={() => changed ? setDiscarding(true) : close()} pending={pending}>
     <form onSubmit={save} className="pd-form" autoComplete="off">
-      {local && <p className="pd-caption">Website records only. Use fictional in-character details.</p>}
+      {local && <p className="pd-caption">Use in-character details only. Keep real personal information out of the MDT.</p>}
       {fields.map(field => {
         const props = {
           value: values[field.key], required: field.required, disabled: pending,

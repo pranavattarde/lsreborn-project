@@ -1,20 +1,32 @@
 'use strict';
 
-const { timingSafeEqual } = require('node:crypto');
+const { timingSafeEqual,createHash } = require('node:crypto');
 const db = require('../db');
 const { transaction } = require('../operations');
-const { websiteOnly } = require('./workspace');
+const { gameMode,viaRelay } = require('./workspace');
 const discord = require('./discord');
 const { requireThat } = require('./personnel');
 
 const gameCodes = new Set(['offline','identity_mismatch','mapping_missing','job_conflict','callsign_conflict',
     'badge_conflict','job_update_failed','disabled','invalid_payload','unexpected','applied','multiple_jobs']);
-const gameConfigured = () => (process.env.PD_BRIDGE_SECRET?.trim().length || 0) >= 32;
+const digest=value=>createHash('sha256').update(value).digest();
+let paired;
+async function loadPairing(){
+    if(!viaRelay)return;
+    await db.query('CREATE TABLE IF NOT EXISTS pd_bridge_pair (id INT PRIMARY KEY, fingerprint CHAR(64) NOT NULL)');
+    const [[row]]=await db.query('SELECT fingerprint FROM pd_bridge_pair WHERE id=1');
+    paired=row&&/^[a-f0-9]{64}$/.test(row.fingerprint)?Buffer.from(row.fingerprint,'hex'):null;
+}
+function activeKey(){
+    const override=process.env.PD_BRIDGE_SECRET?.trim();
+    if(override)return override.length>=32?digest(override):null;
+    return paired;
+}
+const gameConfigured = () => gameMode && Boolean(activeKey());
 function bridgeOnly(req, res, next) {
-    if (websiteOnly || !gameConfigured()) return res.status(503).json({ message:'Game sync is not configured.' });
-    const desired = Buffer.from('Bearer ' + process.env.PD_BRIDGE_SECRET.trim());
-    const provided = Buffer.from(req.get('Authorization') || '');
-    if (provided.length !== desired.length || !timingSafeEqual(provided, desired)) return res.sendStatus(401);
+    if (!gameConfigured()) return res.status(503).json({ message:'Game sync is not configured.' });
+    const provided=/^Bearer ([!-~]{32,256})$/.exec(req.get('Authorization')||'');
+    if (!provided || !timingSafeEqual(digest(provided[1]),activeKey())) return res.sendStatus(401);
     next();
 }
 
@@ -88,4 +100,4 @@ function worker() {
     };
     return { wake, async stop() { stopped = true; clearTimeout(timer); await active; } };
 }
-module.exports = { bridgeOnly, gameConfigured, pull, acknowledge, worker, claim, finish };
+module.exports = { loadPairing,bridgeOnly, gameConfigured, pull, acknowledge, worker, claim, finish };

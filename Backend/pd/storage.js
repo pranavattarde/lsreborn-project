@@ -3,7 +3,7 @@
 const db = require('../db');
 const { transaction } = require('../operations');
 const { recordAudit } = require('../audit');
-const { table, websiteOnly } = require('./workspace');
+const { table, websiteOnly, gameMode, viaRelay } = require('./workspace');
 const book = require('./book');
 const { gameConfigured } = require('./delivery');
 const { randomInt } = require('node:crypto');
@@ -29,10 +29,20 @@ async function initialize() {
         VALUES (1,0,1015) ${db.isPostgres ? 'ON CONFLICT (id) DO NOTHING' : ''}`);
     // A discharged officer keeps this row permanently. NULL releases the live slot.
     await local.query(`CREATE TABLE IF NOT EXISTS pd_officers (
-        discord_id VARCHAR(20) PRIMARY KEY, citizen_id VARCHAR(50) UNIQUE NOT NULL,
+        discord_id VARCHAR(20) PRIMARY KEY, citizen_id VARCHAR(50) UNIQUE ${websiteOnly ? 'NOT NULL' : ''},
         badge INT UNIQUE NOT NULL, callsign VARCHAR(12) UNIQUE, department VARCHAR(12),
         rank_name VARCHAR(100), ic_name VARCHAR(255) NOT NULL, sex VARCHAR(16), strikes SMALLINT NOT NULL
     )${suffix}`);
+    // Old live registries required a character for every officer. Keep the unique
+    // index and existing links, allowing unlinked officers to share SQL NULL.
+    if(!websiteOnly){
+        const [required]=await db.query(`SELECT column_name FROM information_schema.columns
+            WHERE table_schema=${db.isPostgres?'current_schema()':'DATABASE()'} AND table_name=?
+            AND column_name='citizen_id' AND is_nullable='NO'`,[table('officers')]);
+        if(required.length)await local.query(db.isPostgres
+            ? 'ALTER TABLE pd_officers ALTER COLUMN citizen_id DROP NOT NULL'
+            : 'ALTER TABLE pd_officers MODIFY COLUMN citizen_id VARCHAR(50) NULL');
+    }
     await local.query(`CREATE TABLE IF NOT EXISTS pd_decisions (
         seq_no INT PRIMARY KEY, event_id CHAR(24) NOT NULL UNIQUE, application_id INT UNIQUE,
         payload TEXT NOT NULL
@@ -96,15 +106,21 @@ async function directory(actor, sync) {
     };
 }
 async function saveOfficer(conn, e, officers) {
+    if (e.syncExisting) {
+        const [result] = await conn.query(`UPDATE pd_officers SET citizen_id=?
+            WHERE discord_id=? AND callsign=? AND citizen_id IS NULL`, [e.citizenId,e.discordId,e.callsign]);
+        requireThat(result.affectedRows===1,'The officer changed. Refresh before linking a character.');
+        return;
+    }
     const fired = e.action === 'fire';
     const values = [fired ? null : e.callsign, fired ? null : e.department, fired ? null : e.rank,
-        e.icName, e.sex, e.strikes, e.discordId];
+        e.icName, e.sex, e.strikes];
     if (officers.some(o => o.discordId === e.discordId)) {
-        await conn.query(`UPDATE pd_officers SET callsign=?, department=?, rank_name=?, ic_name=?, sex=?, strikes=?
-            WHERE discord_id=?`, values);
+        await conn.query(`UPDATE pd_officers SET callsign=?, department=?, rank_name=?, ic_name=?, sex=?, strikes=?,
+            citizen_id=COALESCE(citizen_id,?) WHERE discord_id=?`, [...values,e.citizenId,e.discordId]);
     } else {
         await conn.query(`INSERT INTO pd_officers (callsign,department,rank_name,ic_name,sex,strikes,discord_id,citizen_id,badge)
-            VALUES (?,?,?,?,?,?,?,?,?)`, [...values, e.citizenId, e.badge]);
+            VALUES (?,?,?,?,?,?,?,?,?)`, [...values, e.discordId, e.citizenId, e.badge]);
     }
 }
 
@@ -144,7 +160,14 @@ async function locked(work){
 }
 async function change(ctx,{ actorId, applicationId, action, subject, body }){
     const {conn,sql,gate,b,rows,officers,pending}=ctx;
+    const gameEnabled=!websiteOnly && gameConfigured();
+    requireThat(!gameMode || gameEnabled || action==='decline','The game bridge is not configured.',503);
+    if(viaRelay && action!=='decline'){
+        const source=await require('./gameRoster').health(conn);
+        requireThat(source.online,'FiveM roster data is not current. Wait for a complete game update before assigning officers.',503);
+    }
     requireThat(action==='decline'||b.imported,'The website roster is being initialized. Refresh in a moment.',503);
+    if(action==='sync')requireThat(body.version===b.version,'The roster changed. Refresh before linking a character.');
     let application;
     if(applicationId){
         const test=websiteOnly && Number(applicationId)<0;
@@ -158,7 +181,7 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
         const id=application?.discord_id||body.discordId;
         body={...body,citizenId:officers.find(o=>o.discordId===id)?.citizenId||body.citizenId||'WEB_'+id};
     }
-    const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge});
+    const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge,gameEnabled,websiteOnly});
     if(action==='assign')event.action='link';
     if(application && !websiteOnly){
         const posting=application.interview_delivery==='posting';
@@ -172,7 +195,8 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
     const revision=gate.revision+1;
     if(action!=='decline'){
         await saveOfficer(sql,event,officers);
-        book.updateAssignment(b.tabs,event);
+        // A FiveM link changes no workbook fields (especially leave/suspension).
+        if(action!=='sync')book.updateAssignment(b.tabs,event);
         await book.save(conn,b);
     }
     await sql.query('UPDATE pd_registry SET revision=?,next_badge=? WHERE id=1',
@@ -180,17 +204,22 @@ async function change(ctx,{ actorId, applicationId, action, subject, body }){
     await sql.query('INSERT INTO pd_decisions (seq_no,event_id,application_id,payload) VALUES (?,?,?,?)',
         [revision,event.id,event.applicationId,JSON.stringify(event)]);
     if(!websiteOnly){
-        const destinations=action==='decline'?['discord']:['game'];
-        if(['appoint','fire'].includes(action))destinations.push('discord');
+        const destinations=[];
+        if(gameEnabled && action!=='decline')destinations.push('game');
+        if(['appoint','fire','decline'].includes(action))destinations.push('discord');
         for(const target of destinations){
             await sql.query("INSERT INTO pd_delivery (event_id,destination,state,attempts,due_ms) VALUES (?,?,'pending',0,0)",[event.id,target]);
         }
     }
-    await require('./operations').personnelEvent(conn,event);
+    if(action!=='sync')await require('./operations').personnelEvent(conn,event);
     await recordAudit(conn,actorId,'PD '+(websiteOnly?'test ':'')+action+' '+event.id+' for '+event.discordId);
     return event;
 }
 const commit=args=>locked(ctx=>change(ctx,args));
+async function syncExisting(actorId,body){
+    requireThat(!websiteOnly && gameConfigured(),'FiveM sync is not configured.',503);
+    return locked(ctx=>change(ctx,{actorId,subject:body.discordId,action:'sync',body}));
+}
 async function retry(id, actorId) {
     requireThat(!websiteOnly,'External deliveries are disabled in the test workspace.');
     return transaction(async conn => {
@@ -202,7 +231,6 @@ async function retry(id, actorId) {
 }
 
 async function editOfficer(actorId,body){
-    requireThat(websiteOnly || gameConfigured(),'The game bridge must be configured for live personnel changes.',503);
     return locked(async ctx=>{
         const {b,rows,officers,pending}=ctx;
         requireThat(b.imported&&body.version===b.version,'The roster changed. Refresh before editing.');
@@ -239,4 +267,4 @@ async function editOfficer(actorId,body){
         return change(ctx,{actorId,action:'assign',body});
     });
 }
-module.exports={initialize,editOfficer,commit,locked,change,directory,retry,createTestInterview};
+module.exports={initialize,editOfficer,syncExisting,commit,locked,change,directory,retry,createTestInterview};

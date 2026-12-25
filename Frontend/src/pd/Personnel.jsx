@@ -41,7 +41,15 @@ export function Assignment({ slots, update, values }) {
   </>;
 }
 
-function Confirmation({ websiteOnly, action, person, slot, values }) {
+export function CitizenId({ value, update }) {
+  return <label>FiveM citizen ID
+    <input required type="text" maxLength={50} pattern="[A-Za-z0-9_\-]{1,50}" autoComplete="off"
+      title="Enter the exact in-game character ID using letters, numbers, hyphens or underscores" value={value}
+      onChange={e => update({ citizenId: e.target.value.trim() })} />
+  </label>;
+}
+
+function Confirmation({ websiteOnly, game, action, person, slot, values }) {
   const assigning = action === 'appoint' || action === 'transfer';
   return <div className="pd-summary">
     <h3>Confirm {actions[action].toLowerCase()}</h3>
@@ -50,18 +58,23 @@ function Confirmation({ websiteOnly, action, person, slot, values }) {
       <div><dt>Discord ID</dt><dd>{action === 'link' ? values.discordId : person.discordId}</dd></div>
       {slot && <div><dt>Current assignment</dt><dd>{slot.department} · {slot.rank} · {slot.callsign}</dd></div>}
       {assigning && <div><dt>New assignment</dt><dd>{values.department} · {values.rank} · {values.callsign}</dd></div>}
-      {!websiteOnly && ['link', 'appoint'].includes(action) && <div><dt>FiveM citizen ID</dt><dd>{values.citizenId}</dd></div>}
+      {game && ['link', 'appoint'].includes(action) && <div><dt>FiveM citizen ID</dt><dd>{values.citizenId}</dd></div>}
       {action === 'appoint' && <div><dt>Roster sex</dt><dd>{values.sex}</dd></div>}
       {action === 'strike' && <div><dt>Total strikes</dt><dd>{person.strikes} → {Number(person.strikes) + values.amount}</dd></div>}
       {values.reason && <div><dt>Reason</dt><dd>{values.reason}</dd></div>}
     </dl>
     {action === 'fire' && <p className="pd-warning">This will release the rank and callsign. Badge #{person.badge} stays with this officer.</p>}
     {action === 'appoint' && <p>The server will assign a permanent badge or reuse this officer’s existing badge.</p>}
-    {websiteOnly ? <p>Only website records will change. Check Operations for message previews.</p> : ['appoint', 'fire', 'decline'].includes(action) && <p>This action queues a notice in the PD response channel on Discord.</p>}
+    {websiteOnly ? <p>Only website records will change. Check Operations for message previews.</p> :
+      ['appoint', 'fire', 'decline'].includes(action) && <p>
+        This queues a public notice in the PD response channel on Discord. The notice mentions the account above and includes the IC name
+        {action === 'decline' ? '. The reason stays private.' : ', department, rank and badge number. The callsign stays private.'}
+      </p>}
+    {!websiteOnly && !game && action !== 'decline' && <p>The website saves the roster change. FiveM sync is off.</p>}
   </div>;
 }
 
-export default function Personnel({ websiteOnly, application, slot, slots, close, success, reload, sop }) {
+export default function Personnel({ waiting, websiteOnly, game, application, slot, slots, close, success, reload, sop }) {
   const { actorId } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
@@ -82,13 +95,14 @@ export default function Personnel({ websiteOnly, application, slot, slots, close
     const { department, rank, callsign, sex, citizenId, discordId, amount } = values;
     const reason = values.reason.trim();
     const assignment = { department, rank, callsign };
+    const character = game ? { citizenId } : {};
     if (application) {
-      const payload = action === 'appoint' ? { outcome: action, ...assignment, citizenId, sex } : { outcome: action, reason };
+      const payload = action === 'appoint' ? { outcome: action, ...assignment, ...character, sex } : { outcome: action, reason };
       return submit('/interviews/' + encodeURIComponent(application.id), payload, success);
     }
     if (linking) {
       return submit('/link', {
-        department: slot.department, rank: slot.rank, callsign: slot.callsign, discordId, citizenId
+        department: slot.department, rank: slot.rank, callsign: slot.callsign, discordId, ...character
       }, success);
     }
     const payload = {
@@ -101,7 +115,7 @@ export default function Personnel({ websiteOnly, application, slot, slots, close
   return <Drawer eyebrow={application ? 'Interview result' : linking ? 'Account link' : 'Officer record'}
     title={person.icName} onClose={close} pending={pending}>
     {review ? <>
-      <Confirmation websiteOnly={websiteOnly} action={action} person={person} slot={slot} values={values} />
+      <Confirmation websiteOnly={websiteOnly} game={game} action={action} person={person} slot={slot} values={values} />
       <Problem error={error} write retry={conflict ? reload : undefined} action="Reload records" />
       <div className="pd-actions">
         <button type="button" className={['decline', 'fire'].includes(action) ? 'pd-danger' : 'pd-btn'}
@@ -121,16 +135,13 @@ export default function Personnel({ websiteOnly, application, slot, slots, close
         <select required value={action} onChange={e => { setAction(e.target.value); update({ reason: '', amount: 1 }); }}>
           <option value="">Choose {application ? 'outcome' : 'action'}</option>
           {(application ? ['appoint', 'decline'] : ['transfer', 'strike', 'fire']).map(item =>
-            <option value={item} key={item} disabled={item === 'strike' && remaining <= 0}>{actions[item]}</option>
+            <option value={item} key={item} disabled={(item === 'strike' && remaining <= 0) || (item === 'appoint' && waiting)}>{actions[item]}</option>
           )}
         </select>
       </label>}
+      {waiting && <p className="pd-warning">Appointments require a current FiveM roster. Retry after the game server connects.</p>}
       {assigning && <Assignment slots={slots} values={values} update={update} />}
-      {!websiteOnly && (linking || action === 'appoint') && <label>FiveM citizen ID
-        <input required type="text" maxLength={50} pattern="[A-Za-z0-9_\-]{1,50}" autoComplete="off"
-          title="Use the exact in-game character ID, consisting of letters, numbers, hyphens or underscores" value={values.citizenId}
-          onChange={e => update({ citizenId: e.target.value.trim() })} />
-      </label>}
+      {game && (linking || action === 'appoint') && <CitizenId value={values.citizenId} update={update} />}
       {action === 'appoint' && <label>Roster sex
         <select required value={values.sex} onChange={e => update({ sex: e.target.value })}>
           <option value="">Choose sex</option><option value="M">M</option><option value="F">F</option>

@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, FilterX, Search, UserRound } from 'lucide-react';
 import { PDContext, useResource } from './api';
-import { canLink, canManage, departmentName, filterSlots, slotKey, unique } from './rosterModel';
+import { canLink, canManage, departmentName, filterSlots, needsGameLink, slotKey, unique } from './rosterModel';
 import { Empty, Filter, Problem, Refresh, SearchBox, Status, Success } from './shared';
 import Records from './Records';
 import EditOfficer from './EditOfficer';
@@ -16,11 +16,15 @@ export function Connections({ sync }) {
     <div>
       <span className="pd-eyebrow">Integrations</span>
       {sync.backup && <span data-ready="true"><Check size={14} />Google backup <small>Enabled</small></span>}
-      {Object.entries(serviceNames).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
+      {Object.entries(serviceNames).filter(([key]) => key !== 'government' || sync.government).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
         {sync[key] ? <Check size={14} /> : <CircleAlert size={14} />}{name}
-        <small>{sync[key] ? 'Configured' : 'Not configured'}</small>
+        <small>{sync[key] ? 'Configured' : key === 'game' ? 'Sync off' : 'Not configured'}</small>
       </span>)}
     </div>
+    {sync.bridge && !sync.bridge.online && <p role="status">{sync.bridge.issue
+      ? 'FiveM roster needs attention. Check the job, grade and callsign mappings on the server.'
+      : sync.bridge.last ? 'FiveM is offline. These are the last saved records.' : 'Waiting for the first FiveM roster. Assignments are paused until it arrives.'}</p>}
+    {sync.bridge?.online && <p role="status">Last FiveM update · {new Date(sync.bridge.last).toLocaleString()}</p>}
     {!sync.rosterReady && <p role="status">Import the department roster to enable personnel changes.</p>}
     {!!sync.pending && <p role="status">{sync.pending} pending updates. Check activity in Management before repeating a change.</p>}
   </div>;
@@ -81,6 +85,7 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
         {visible.map(slot => {
           const person = slot.officer;
           const manage = canManage(slot);
+          const gameLink = needsGameLink(slot, sync.game);
           const link = canLink(slot);
           const status = states[slot.state] || slot.state;
           const own = !!actorId && person?.discordId === actorId;
@@ -94,16 +99,16 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
             <td data-title="Strikes">{person ? <span className="pd-strikes" data-level={person.strikes}>{person.strikes}/3</span> : '—'}</td>
             <td data-title="Status"><div><span className="pd-state">{status}</span>{person && service && <small>{service}</small>}</div></td>
             <td>{own ? <small>Your record</small> : <div className="pd-rec-actions">
-              {editOfficer && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
+              {editOfficer && (!sync.bridge || sync.bridge.online) && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
                 onClick={() => editOfficer(slot)} title={slot.department + ' · ' + slot.callsign}>
-                {person ? 'Edit officer' : 'Assign officer'}
+                {gameLink ? 'Link FiveM' : person ? 'Edit officer' : 'Assign officer'}
               </button>}
               {edit && person?.badge && person.icName && (manage || link) &&
                 <button type="button" className="pd-link" disabled={!sync.rosterReady}
                   aria-label={'Edit status and units for ' + person.icName} onClick={() => edit(slot)}>
                   {slot.department === 'SASP' ? 'Status' : 'Status & units'}
                 </button>}
-              {(manage || link) && <button type="button" className="pd-link" disabled={!sync.rosterReady}
+              {(manage || link) && !(gameLink && editOfficer) && <button type="button" className="pd-link" disabled={!sync.rosterReady}
                 aria-label={(link ? 'Link ' : 'Manage ') + person.icName} onClick={() => visit('management?position=' + encodeURIComponent(slotKey(slot)))}>
                 {link ? 'Link' : 'Manage'} <ChevronRight size={15} />
               </button>}

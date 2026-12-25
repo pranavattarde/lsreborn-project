@@ -63,15 +63,26 @@ test('discipline records strikes only. Dismissal is a separate guarded operation
     assert.equal(t.strikes,1);
 });
 
-test('Discord response only allows the applicant mention and never publishes private reasons or game IDs', () => {
+test('Discord responses only mention the applicant and omit callsigns, private reasons and game IDs', () => {
     const event=decision(context);
     for (const action of ['appoint','fire','decline']) {
-        const message=announcement({...event,action,icName:'Test @everyone <@' + manager + '>',reason:'PRIVATE'});
-        assert.doesNotMatch(JSON.stringify(message),/PRIVATE|LSR_1|@everyone/);
+        const input={...event,action,icName:'Test @everyone <@' + manager + '>',reason:'PRIVATE'};
+        const message=announcement(input);
+        assert.doesNotMatch(JSON.stringify(message),/callsign|PRIVATE|LSR_1|@everyone/i);
+        assert.deepEqual(message,announcement({...input,callsign:'271'}));
+        assert.equal(input.callsign,'270');
         assert.equal(message.content.match(/<@/g).length,1);
         assert.deepEqual(message.allowed_mentions,{parse:[],users:[applicant]});
         assert.equal(message.enforce_nonce,true);
         assert.equal(message.nonce,event.id);
-        if(action==='appoint') assert.match(message.embeds[0].description,/Officer.*Los Santos Police Department/);
+        if(action!=='decline') {
+            assert.match(message.embeds[0].description,/Officer.*Los Santos Police Department/);
+            assert.deepEqual(message.embeds[0].fields,[
+                {name:'Department',value:'LSPD',inline:true},
+                {name:'Badge',value:'#1015',inline:true},
+            ]);
+        }
     }
+    const decline=decision({...context,action:'decline',body:{reason:'PRIVATE'}});
+    assert.deepEqual(announcement(decline).embeds[0].fields,[]);
 });

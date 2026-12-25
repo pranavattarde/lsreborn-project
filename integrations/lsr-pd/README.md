@@ -1,5 +1,7 @@
 # Connect the PD portal to ps-mdt 3.1.3
 
+The prebuilt outbound resource works with local MySQL on a separate host. Follow [the server installation checklist](INSTALL.md) for that setup. The direct database option below remains available to operators with private networking.
+
 The website uses two independent connections. The MDT reads and writes the same MySQL or MariaDB tables as ps-mdt. The game server pulls personnel changes over HTTPS so the running QB framework controls jobs, metadata and save timing. Both integrations are disabled until configured. Start with a staging copy of the game database, matching game resources and a separate PD test environment.
 
 ## 1. Check the installed server
@@ -43,7 +45,7 @@ A write succeeds only after its audit record and database transaction commit. A 
 ## 3. Install the personnel receiver
 
 1. On a clean staging checkout, run `node integrations/lsr-pd/patch-ps-mdt.cjs /path/to/ps-mdt`. The default is a dry run. Review the expected version and affected paths. Run again with `--apply` to create adjacent backups and patch the source. Rebuild the Svelte UI in the complete trusted game checkout, using its existing lockfile and standard build workflow. Review the diff before deploying the patched resource. The patch displays independent permanent badge numbers, department, rank and management-only strikes. While managed, the native PD roster write callbacks direct staff to the website to avoid conflicting assignments.
-2. Install this directory as a separate FiveM resource named `lsr-pd`. Only `fxmanifest.lua`, `mapping.lua` and `server.lua` are required on the host. Fill `mapping.lua` with the exact department/rank labels from the website and the matching job names and numeric grade levels from your installed framework. Never infer a grade from a callsign or row. Set `LsrPd.enabled` to true after validation. Keep the default replacement list unless management explicitly approves additional jobs.
+2. Install this directory as a separate FiveM resource named `lsr-pd`. Use the built folder containing `fxmanifest.lua`, `mapping.lua`, `server.lua`, `snapshot.lua` and `mdt.js`. Fill `mapping.lua` with the exact department/rank labels from the website and the matching job names and numeric grade levels from your installed framework. Never infer a grade from a callsign or row. Set `LsrPd.enabled` to true after validation. Keep the default replacement list unless management explicitly approves additional jobs.
 3. Generate a random secret of at least 32 bytes with a secrets manager. Set backend `PD_BRIDGE_SECRET` to its encoded value. Configure the matching server-only convars below. Use `set`, never the replicated `setr` or public `sets`. The endpoint must be the **direct HTTPS API origin**. The current static site redirects API requests, and the receiver does not follow redirects with its bearer token.
 
 ```cfg
