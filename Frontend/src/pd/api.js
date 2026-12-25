@@ -5,7 +5,7 @@ const api = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '') + '/
 export const PDContext = createContext(null);
 
 export function useRequest() {
-  const { revoke, setMdtIssue, workspace } = useContext(PDContext);
+  const { revoke, setMdtIssue, workspace, gameReader } = useContext(PDContext);
   return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
     const token = getAuthToken();
     const timeout = AbortSignal.timeout(75000);
@@ -13,7 +13,9 @@ export function useRequest() {
       revoke();
       throw new Error('Please sign in again.');
     }
-    const response = await fetch(api + path, {
+    const liveRead = gameReader && (path === '/game-roster' || /^\/mdt(?:\/|$)/.test(path));
+    if (liveRead && method !== 'GET') throw new Error('FiveM records are read-only.');
+    const response = await fetch((liveRead ? '/api/pd-feed' : api) + path, {
       method, cache: 'no-store', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
@@ -38,7 +40,7 @@ export function useRequest() {
     }
     if (!data) throw new Error('The department service returned an unexpected response.');
     return data;
-  }, [revoke, setMdtIssue, workspace]);
+  }, [revoke, setMdtIssue, workspace, gameReader]);
 }
 
 export function errorText(error, isWrite = false) {
@@ -75,7 +77,7 @@ export function useResource(path) {
       } catch (error) {
         if (!signal.aborted && (!background || !paused())) setSnapshot({ path, revision, error });
       } finally {
-        if (!signal.aborted && path === '/state') timer = setTimeout(() => read(true), delay);
+        if (!signal.aborted && (path === '/state' || path === '/game-roster')) timer = setTimeout(() => read(true), delay);
       }
     }
     read();

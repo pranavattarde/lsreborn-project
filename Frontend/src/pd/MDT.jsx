@@ -41,6 +41,9 @@ export default function MDT() {
     {local && <p className="pd-mdt-note"><Database size={18} aria-hidden />
       PD managers share these MDT records on the website. MDT changes stay here and won’t be sent to FiveM or Discord.
     </p>}
+    {data?.mode === 'department-read' && <p className="pd-mdt-note"><Database size={18} aria-hidden />
+      Live FiveM records for PD management. Only department reports are visible here. Make changes in the in-game MDT.
+    </p>}
     {loading && <Status label="Checking the MDT connection" />}
     <Problem error={error} retry={refresh} />
     {data && (!data.configured ? <div className="pd-offline">

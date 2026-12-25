@@ -8,6 +8,11 @@
 .pd-rec-nav button[aria-pressed=true]{background:#22c4ec1c;box-shadow:inset 0 -2px var(--cyan)}
 .pd-rec-nav button:is(:hover,[aria-pressed=true]) svg{color:var(--cyan)}
 .pd-rec-nav .pd-rec-export{margin-left:auto;color:#d9effb}
+.pd-roster-sources button span{font:500 12px var(--mono)}
+.pd-roster-sources .pd-caption{margin:0 10px 0 auto}
+.pd-game-counts{display:flex;flex-wrap:wrap;gap:4px 14px}
+.pd-table [data-state=Filled] .pd-state{color:#90e7c2}
+.pd-table [data-state=Reserved] .pd-state{color:#ffcb90}
 .pd-rec-actions{gap:8px 22px;justify-content:flex-end}
 .pd-rec-actions button{font-size:13px}
 .pd-rec-actions button.pd-link{margin:0}
@@ -49,6 +54,8 @@
 @media(max-width:980px){
   .pd-rec-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
   .pd-rec-nav .pd-rec-export{margin:0}
+  .pd-roster-sources button{justify-content:center}
+  .pd-roster-sources .pd-caption{grid-column:1/-1;text-align:center;margin:6px 0 2px;font-size:12px}
   .pd-rec-positions .pd-rec-actions{gap:0 12px}
 }
 @media(max-width:680px){

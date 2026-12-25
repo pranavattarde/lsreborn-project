@@ -1,0 +1,31 @@
+[Unit]
+Description=LSReborn read-only FiveM records
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/lsr-pd-reader
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/lsr-pd-reader.env
+ExecStart=/opt/lsr-pd-reader/runtime/node_modules/node-linux-x64/bin/node pd/reader/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

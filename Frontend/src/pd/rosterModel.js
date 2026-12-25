@@ -12,6 +12,21 @@ export const canLink = slot => slot.linkable !== false && slot.state === 'reserv
 export const canManage = slot => slot.state === 'occupied' && !!slot.officer?.discordId;
 export const needsGameLink = (slot, game) => game && canManage(slot) && !slot.officer.citizenId;
 
+// Some rows in the old BCSO sheet contain team headers or row numbers in the name field.
+export function isTeamPlaceholder(slot) {
+  const person = slot.officer;
+  return slot.department === 'BCSO' && !!person?.icName && !person.badge && !person.discordId && !person.citizenId &&
+    !slot.legacyHandle && !person.sex && !slot.units?.length &&
+    /^(?:team\s*-\s*[12]|(?:[1-9]|10)(?:\.0+)?)$/i.test(person.icName.trim());
+}
+
+// Only the FiveM position itself can establish an assignment. Characters can share callsigns.
+export function gamePositionState(row) {
+  if (row.icName.trim()) return 'Filled';
+  if (!row.callsign.trim() || row.badge.trim() || /^reserved$/i.test(row.status.trim())) return 'Reserved';
+  return 'Vacant';
+}
+
 export function filterSlots(slots, { department, rank, state, query }) {
   const text = query.trim().toLowerCase();
   return slots.filter(slot => {

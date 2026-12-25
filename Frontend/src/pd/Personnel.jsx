@@ -50,6 +50,7 @@ export function CitizenId({ value, update }) {
 }
 
 function Confirmation({ websiteOnly, game, action, person, slot, values }) {
+  const { gameReader } = useContext(PDContext);
   const assigning = action === 'appoint' || action === 'transfer';
   return <div className="pd-summary">
     <h3>Confirm {actions[action].toLowerCase()}</h3>
@@ -70,12 +71,13 @@ function Confirmation({ websiteOnly, game, action, person, slot, values }) {
         This queues a public notice in the PD response channel on Discord. The notice mentions the account above and includes the IC name
         {action === 'decline' ? '. The reason stays private.' : ', department, rank and badge number. The callsign stays private.'}
       </p>}
-    {!websiteOnly && !game && action !== 'decline' && <p>The website saves the roster change. FiveM sync is off.</p>}
+    {!websiteOnly && !game && action !== 'decline' && <p>The website saves the roster change. {gameReader
+      ? 'FiveM records are read-only and will stay unchanged.' : 'FiveM sync is off.'}</p>}
   </div>;
 }
 
 export default function Personnel({ waiting, websiteOnly, game, application, slot, slots, close, success, reload, sop }) {
-  const { actorId } = useContext(PDContext);
+  const { actorId, gameReader } = useContext(PDContext);
   const person = application || slot.officer;
   const linking = slot && canLink(slot);
   const [action, setAction] = useState(linking ? 'link' : '');
@@ -139,7 +141,9 @@ export default function Personnel({ waiting, websiteOnly, game, application, slo
           )}
         </select>
       </label>}
-      {waiting && <p className="pd-warning">Appointments require a current FiveM roster. Retry after the game server connects.</p>}
+      {waiting && <p className="pd-warning">{gameReader
+        ? 'Appointments are paused until the FiveM write connection is restored.'
+        : 'Appointments require a current FiveM roster. Retry after the game server connects.'}</p>}
       {assigning && <Assignment slots={slots} values={values} update={update} />}
       {game && (linking || action === 'appoint') && <CitizenId value={values.citizenId} update={update} />}
       {action === 'appoint' && <label>Roster sex

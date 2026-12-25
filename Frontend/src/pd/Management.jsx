@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react';
 import { ArrowUpRight, ChevronRight, ClipboardCheck, History, Users } from 'lucide-react';
 import { PDContext, useCommand, useResource } from './api';
-import { canLink, canManage, filterSlots, localDate, needsGameLink, slotKey } from './rosterModel';
+import { canLink, canManage, filterSlots, isTeamPlaceholder, localDate, needsGameLink, slotKey } from './rosterModel';
 import { Connections } from './Roster';
 import EditOfficer from './EditOfficer';
 import Personnel from './Personnel';
@@ -83,21 +83,25 @@ function Interviews({ applications, ready, choose, create }) {
 }
 
 function Officers({ slots, ready, game, choose }) {
-  const { actorId } = useContext(PDContext);
+  const { actorId, gameReader } = useContext(PDContext);
   const [query, setQuery] = useState('');
-  const occupied = slots.filter(s => s.officer);
+  const occupied = slots.filter(s => s.officer && !(gameReader && isTeamPlaceholder(s)));
   const officers = filterSlots(occupied, { query });
   return <>
     <div className="pd-toolbar">
-      <h3>Officer records</h3>
+      <h3>{gameReader ? 'Website officer records' : 'Officer records'}</h3>
       <SearchBox label="Search officers" value={query} onChange={setQuery} />
     </div>
-    {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : 'No officers on the roster'} /> :
+    {gameReader && <p className="pd-caption">Link Discord to manage an imported officer on the website. See Roster for FiveM positions and police characters.</p>}
+    {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : gameReader ? 'No website officer records' : 'No officers on the roster'} /> :
       <ul className="pd-results">
         {officers.map(slot => {
           const link = canLink(slot);
           const own = actorId === slot.officer.discordId;
           const enabled = ready && !own && (link || canManage(slot));
+          const label = own ? 'Your record' : link ? (gameReader ? 'Link Discord' : 'Link officer') :
+            needsGameLink(slot, game) ? 'Link FiveM' : canManage(slot) ? 'Manage' :
+              slot.state === 'pending' ? 'Pending' : gameReader ? 'Needs review' : 'Reserved';
           return <li key={slotKey(slot)}>
             <button type="button" disabled={!enabled} onClick={() => choose({ position: slotKey(slot) })}>
               <div>
@@ -105,8 +109,7 @@ function Officers({ slots, ready, game, choose }) {
                 <small>{slot.department} · {slot.rank} · {slot.callsign || 'No callsign'} {slot.officer.badge && '· Badge #' + slot.officer.badge}</small>
               </div>
               <span className="pd-strikes" data-level={slot.officer.strikes}>{slot.officer.strikes}/3 strikes</span>
-              <span className="pd-link">{own ? 'Your record' : link ? 'Link officer' : needsGameLink(slot, game) ? 'Link FiveM' :
-                canManage(slot) ? 'Manage' : slot.state === 'pending' ? 'Pending' : 'Reserved'}
+              <span className="pd-link">{label}
                 {enabled && <ChevronRight size={15} />}</span>
             </button>
           </li>;

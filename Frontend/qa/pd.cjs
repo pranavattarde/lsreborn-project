@@ -2,6 +2,7 @@
 // installed Chromium (npx playwright install chromium) or local Google Chrome.
 // All requests are intercepted. Only the compiled dist directory and these
 // fixtures are used. No application server or database credentials are needed.
+// Build with VITE_PD_GAME_READER=true to exercise the read-only feed instead.
 const {chromium}=require('playwright')
 const {catalog}=require('../../Backend/pd/mdt/catalog.js')
 const structure=require('../../Backend/pd/structure.json')
@@ -17,7 +18,7 @@ const fs=require('node:fs')
  const p=await b.newPage({viewport:{width:1366,height:830},serviceWorkers:'block'})
  p.setDefaultTimeout(15000)
  const origin='http://127.0.0.1:4780',base=origin+'/pd',errors=[],external=[],writes=[]
- let disconnected=true,deny=false,notLead=false,mdtDenied=false
+ let disconnected=true,deny=false,notLead=false,mdtDenied=false,reader=false,feedDown=false
  const slots=structure.map(s=>({...s,state:s.callsign?'available':'reserved',officer:null}))
  const officer={icName:'Test Officer',badge:1017,discordId:'100000000000000011',citizenId:'CIT_TEST11',strikes:1,sex:'M'}
  slots[0]={...slots[0],state:'occupied',officer}
@@ -25,6 +26,10 @@ const fs=require('node:fs')
  for(const [i,name] of [[4,'Demo Officer A'],[6,'Demo Officer B'],[7,'Demo Officer C'],[11,'Demo Officer D'],[12,'Demo Officer E']]) slots[i]={...slots[i],state:'occupied',officer:{...officer,icName:name,badge:1020+i,discordId:i===11?'100000000000000099':'1000000000000000'+String(i).padStart(2,'0'),strikes:i%3}}
  const record={id:'42',title:'Test report',subtitle:'Officer',status:'active',updatedAt:new Date().toISOString(),version:'abc',details:[{label:'Narrative',value:'Report details'}],values:{title:'Test report'}}
  const game={sheet:true,game:true,discord:true,rosterReady:true,pending:0}
+ const position={id:1,department:'LSPD',callsign:'100',rank:'Officer',icName:'',badge:'',units:[],status:''}
+ const positions=[position,{...position,id:2,callsign:'101',status:'Reserved'},
+  {...position,id:3,department:'BCSO',callsign:'102',icName:'Test Deputy',badge:'417',units:['MPU']}]
+ const characters=[{icName:'Test Character',callsign:'100',rank:'Cadet',job:'police',badge:'310'}]
  const user={id:'100000000000000099',username:'Officer',roles:[],isPDLead:true,isPDManagement:true,inGuild:true}
  p.on('pageerror',e=>{console.log('ERROR',e.message);errors.push(e.message)})
 
@@ -41,6 +46,21 @@ const fs=require('node:fs')
    if(deny)return json({message:'Access lost'},403)
    if(f==='/api/pd/workspace')return json({workspace:'live'})
    if(req.method()!=='GET'){writes.push({f,method:req.method(),body:req.postDataJSON()});return json(f.includes('/mdt')?record:{message:'Saved successfully'})}
+   if(f.startsWith('/api/pd-feed/')){
+    assert.equal(u.origin,origin)
+    reader=true
+    if(f==='/api/pd-feed/mdt')return json({mode:'department-read',configured:true,writable:false,modules:catalog(['General'])})
+    if(f==='/api/pd-feed/mdt/reports/42')return json(record)
+    if(f.startsWith('/api/pd-feed/mdt/'))return json({items:[record],page:1,hasMore:false})
+    if(f==='/api/pd-feed/game-roster')return feedDown?json({message:'Roster unavailable'},503):
+      json({positions,characters,updatedAt:new Date().toISOString()})
+   }
+   if(reader&&f==='/api/pd/state')return json({
+    slots:[slots[2],...['Team -1','team -2','1.0','10.0'].map((icName,row)=>({
+      ...slots[2],department:'BCSO',row,officer:{icName,strikes:0}
+    }))],applications:[],history:[],sync:{...game,game:false,websiteOnly:false}
+   })
+   if(reader&&f==='/api/pd/records')return json({version:1,tabs:[]})
    if(mdtDenied&&f==='/api/pd/mdt')return json({code:"actor_unavailable",message:"Requires game identity"},403)
    if(f==='/api/pd/mdt')return json({configured:!disconnected,writable:!disconnected,modules:catalog(['General'])})
    if(f==='/api/pd/mdt/reports/42')return json(record)
@@ -67,6 +87,35 @@ const fs=require('node:fs')
   assert.equal(overflow.doc,0)
  }
  await go('')
+ await p.waitForSelector('.pd-offline,.pd-results')
+ if(reader){
+  assert.equal(await p.getByRole('button',{name:'New record'}).count(),0)
+  await click('.pd-results button');await p.waitForSelector('.pd-details')
+  assert.equal(await p.getByRole('button',{name:'Edit record'}).count(),0)
+  await btn('Close');await tab('roster');await p.waitForSelector('.pd-table')
+  const rows=p.locator('.pd-table tbody tr')
+  assert.equal(await rows.count(),3)
+  assert.equal(await p.getByText('Test Character').count(),0)
+  for(const state of ['Filled','Reserved','Vacant'])assert.equal(await rows.locator('[data-title="Position"]').getByText(state).count(),1)
+  await btn('LSPD 2');assert.equal(await rows.count(),2)
+  await btn('Reset filters');await p.locator('.pd-search input').fill('mpu')
+  assert.equal(await rows.count(),1);assert.match(await rows.first().innerText(),/Test Deputy/)
+  await btn('Police characters 1');assert.equal(await rows.count(),1)
+  await p.locator('.pd-search input').fill('#310');assert.match(await rows.first().innerText(),/Test Character/)
+  await p.setViewportSize({width:320,height:568});await shot('PD-Characters-320')
+  await btn('FiveM positions 3');await shot('PD-Positions-320')
+  await btn('Website records');await btn('Training');await p.getByText('This section has not been imported').waitFor()
+  await tab('management');await btn('Officers')
+  assert.equal(await p.locator('.pd-results li').count(),1)
+  await p.getByText('Link Discord',{exact:true}).waitFor()
+  feedDown=true;await tab('roster');await p.getByRole('alert').waitFor()
+  assert.equal(await rows.count(),0)
+  feedDown=false;await btn('Retry');await rows.first().waitFor()
+  assert.equal(await rows.count(),3)
+  assert.deepEqual(errors,[]);assert.deepEqual(writes,[])
+  console.log('PD read-only feed checks passed.')
+  return
+ }
  await p.waitForSelector('.pd-offline')
  await shot('PD-MDT')
  await tab('roster'); await p.waitForSelector('.pd-table')

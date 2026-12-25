@@ -30,9 +30,14 @@ function layout(tabs,officers=[]) {
     const rows=structure.map(s=>{
         const v=cell(tabs,s), m=maps[s.department], o=active.get(s.callsign);
         const status=v[m.status] || '';
-        const rawBadge=v[m.badge]||'', badge=number(rawBadge), icName=v[m.name]||'', handle=v[m.discord]||'';
-        const legacy = Boolean(icName || rawBadge || handle);
+        const rawBadge=v[m.badge]||'', badge=number(rawBadge), name=v[m.name]||'', handle=v[m.discord]||'';
         const units=[...m.flags].filter(k=>v[k]==='1').map(k=>tabs[names.indexOf(s.department)].rows.find(r=>r.n===6)?.values[k]||k);
+        // The old BCSO template numbered teams and positions in the name column.
+        // Ignore labels only in this view so exports and assignment edits keep the original cells.
+        const label=s.department==='BCSO' && !o && !rawBadge && !handle && !v[m.sex] && !units.length
+            && /^(?:team\s*-\s*[12]|(?:[1-9]|10)(?:\.0+)?)$/i.test(String(name).trim());
+        const icName=label ? '' : name;
+        const legacy = Boolean(icName || rawBadge || handle);
         const missing=legacy && (!icName || !badge || /^\d+$/.test(icName));
         return {...s,icName,rawBadge,badge:badge||null,discordId:handle,sex:v[m.sex]||'',strikes:o?.strikes||0,
             legacyHandle:!snowflake(handle) ? handle : '', status,units,

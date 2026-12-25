@@ -1,0 +1,132 @@
+#!/bin/bash
+# Check only the two LSR names. The public HTTP challenge is independent of Node.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+state=/var/lib/lsr-domain
+webroot=/var/www/lsr-acme
+vhost=/etc/nginx/sites-available/lsreborn
+ip=$(cat /etc/lsr-domain-ip)
+exec 9>/run/lock/lsr-domain.lock
+flock -n 9 || exit 0
+mkdir -p "$state" "$webroot/.well-known/acme-challenge"
+printf '%s\n' lsr-acme-ready > "$webroot/.well-known/acme-challenge/lsr-ready"
+check_dns() {
+    local name="$1" resolver a aaaa
+    for resolver in 1.1.1.1 8.8.8.8; do
+        a=$(dig @"$resolver" +tries=1 +time=4 "$name" A +noall +answer | awk '$4=="A"{print $5}' | sort -u) || return 1
+        [[ "$a" == "$ip" ]] || return 1
+        aaaa=$(dig @"$resolver" +tries=1 +time=4 "$name" AAAA +noall +comments +answer) || return 1
+        [[ "$aaaa" == *"status: NOERROR,"* ]] || return 1
+        [[ -z "$(awk '$4=="AAAA"{print $5}' <<<"$aaaa")" ]] || return 1
+    done
+    [[ "$(getent ahostsv4 "$name" | awk '{print $1}' | sort -u)" == "$ip" ]] || return 1
+    curl -fsS --max-time 8 --noproxy '*' "http://$name/.well-known/acme-challenge/lsr-ready" | grep -Fqx 'lsr-acme-ready'
+}
+active_cert() {
+    local cert="/etc/letsencrypt/live/$1/cert.pem"
+    [[ -s "$cert" ]] && openssl x509 -in "$cert" -noout -checkend 300 -checkhost "$1" >/dev/null &&
+        openssl x509 -in "$cert" -noout -checkhost "$1" | grep -q 'does match certificate'
+}
+issue() {
+    local name="$1" stamp="$state/$1.attempt"
+    if active_cert "$name"; then return 0; fi
+    if [[ -f "$stamp" ]] && (( $(date +%s) - $(stat -c %Y "$stamp") < 1500 )); then return 0; fi
+    if ! check_dns "$name"; then echo "Waiting for $name DNS and port 80"; return 0; fi
+    touch "$stamp"
+    echo "Requesting a certificate for $name"
+    /usr/bin/certbot certonly --non-interactive --webroot -w "$webroot" \
+        --cert-name "$name" -d "$name" --keep-until-expiring \
+        --deploy-hook '/usr/sbin/nginx -t && /usr/bin/systemctl reload nginx' ||
+        echo "Certificate attempt for $name failed. Check Certbot logs."
+}
+if [[ "${1:-}" != --configure ]]; then
+    issue lsreborn.in
+    issue www.lsreborn.in
+fi
+tmp=$(mktemp "$state/site.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+for name in lsreborn.in www.lsreborn.in; do
+    certname=lsreborn.in
+    dest=https://lsreborn-project.netlify.app
+    if active_cert "$name"; then
+        certname="$name"
+        dest="https://$name"
+    fi
+    cat >>"$tmp" <<NGINX
+server {
+    listen 80;
+    server_name $name;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/lsr-acme;
+        default_type text/plain;
+        try_files \$uri =404;
+    }
+    location / {
+        add_header Cache-Control "no-store" always;
+        return 302 $dest\$request_uri;
+    }
+}
+server {
+    listen 443 ssl;
+    server_name $name;
+    ssl_certificate /etc/letsencrypt/live/$certname/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$certname/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+NGINX
+    if [[ "$name" == www.lsreborn.in ]] && active_cert lsreborn.in; then
+        echo '    return 302 https://lsreborn.in$request_uri;' >>"$tmp"
+    else
+        cat >>"$tmp" <<'NGINX'
+    root /var/www/lsr-live;
+    index index.html;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+    add_header Cache-Control "no-cache" always;
+    # The PD reader verifies the existing Discord session on every request.
+    # Keep names, search text and identifiers out of the proxy access logs.
+    location ^~ /api/pd-feed/ {
+        access_log off;
+        proxy_pass http://127.0.0.1:38721/;
+        proxy_set_header Host localhost;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie "";
+        proxy_set_header Connection "";
+        proxy_http_version 1.1;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 45s;
+        proxy_cache off;
+        client_max_body_size 1k;
+    }
+    location ~ ^/(api/|healthz$|readyz$) {
+        return 307 https://lsreborn-backend.onrender.com$request_uri;
+    }
+    location ~ /\. { return 404; }
+    location /assets/ { try_files $uri =404; }
+    # Keep the trailer across frontend releases and let browsers reuse it on replay.
+    location = /Media/lsreborn-v2.mp4 {
+        alias /var/www/lsr-media/lsreborn-v2.mp4;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+        add_header X-Frame-Options DENY always;
+        add_header Cache-Control "public, max-age=86400";
+    }
+    location /Media/ { try_files $uri =404; }
+    location / { try_files $uri $uri/ /index.html; }
+NGINX
+    fi
+    echo '}' >>"$tmp"
+done
+if ! cmp -s "$tmp" "$vhost"; then
+    cp -p "$vhost" "$state/previous-site"
+    install -m 0644 "$tmp" "$vhost.next"
+    mv -f "$vhost.next" "$vhost"
+    if ! nginx -t || ! systemctl reload nginx; then
+        cp -p "$state/previous-site" "$vhost"
+        nginx -t && systemctl reload nginx
+        exit 1
+    fi
+    echo 'LSR vhosts installed'
+fi

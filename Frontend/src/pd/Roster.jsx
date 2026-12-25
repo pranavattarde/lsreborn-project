@@ -1,8 +1,9 @@
 import { useContext, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, CircleAlert, FilterX, Search, UserRound } from 'lucide-react';
 import { PDContext, useResource } from './api';
-import { canLink, canManage, departmentName, filterSlots, needsGameLink, slotKey, unique } from './rosterModel';
+import { canLink, canManage, departmentName, filterSlots, isTeamPlaceholder, needsGameLink, slotKey, unique } from './rosterModel';
 import { Empty, Filter, Problem, Refresh, SearchBox, Status, Success } from './shared';
+import GameRoster, { RosterSources } from './GameRoster';
 import Records from './Records';
 import EditOfficer from './EditOfficer';
 
@@ -10,6 +11,7 @@ const serviceNames = { game: 'FiveM', discord: 'Discord', government: 'Governmen
 const states = { available: 'Available', occupied: 'Occupied', pending: 'Pending', reserved: 'Reserved' };
 
 export function Connections({ sync }) {
+  const { gameReader } = useContext(PDContext);
   if (sync.websiteOnly) return sync.rosterReady ? null :
     <p className="pd-warning" role="status">The department roster is awaiting its first import.</p>;
   return <div className="pd-connections">
@@ -17,14 +19,16 @@ export function Connections({ sync }) {
       <span className="pd-eyebrow">Integrations</span>
       {sync.backup && <span data-ready="true"><Check size={14} />Google backup <small>Enabled</small></span>}
       {Object.entries(serviceNames).filter(([key]) => key !== 'government' || sync.government).map(([key, name]) => <span key={key} data-ready={!!sync[key]}>
-        {sync[key] ? <Check size={14} /> : <CircleAlert size={14} />}{name}
-        <small>{sync[key] ? 'Configured' : key === 'game' ? 'Sync off' : 'Not configured'}</small>
+        {sync[key] ? <Check size={14} /> : <CircleAlert size={14} />}{gameReader && key === 'game' ? 'FiveM writes' : name}
+        <small>{sync[key] ? 'Configured' : key === 'game' ? (gameReader ? 'Off' : 'Sync off') : 'Not configured'}</small>
       </span>)}
     </div>
-    {sync.bridge && !sync.bridge.online && <p role="status">{sync.bridge.issue
+    {sync.bridge && !sync.bridge.online && <p role="status">{gameReader
+      ? 'The FiveM write connection is unavailable. Website assignments are paused.'
+      : sync.bridge.issue
       ? 'FiveM roster needs attention. Check the job, grade and callsign mappings on the server.'
       : sync.bridge.last ? 'FiveM is offline. These are the last saved records.' : 'Waiting for the first FiveM roster. Assignments are paused until it arrives.'}</p>}
-    {sync.bridge?.online && <p role="status">Last FiveM update · {new Date(sync.bridge.last).toLocaleString()}</p>}
+    {sync.bridge?.online && <p role="status">{gameReader ? 'Last FiveM write connection check' : 'Last FiveM update'} · {new Date(sync.bridge.last).toLocaleString()}</p>}
     {!sync.rosterReady && <p role="status">Import the department roster to enable personnel changes.</p>}
     {!!sync.pending && <p role="status">{sync.pending} pending updates. Check activity in Management before repeating a change.</p>}
   </div>;
@@ -33,7 +37,7 @@ export function Connections({ sync }) {
 const defaults = { department: '', rank: '', state: '', query: '' };
 
 function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilters }) {
-  const { visit, actorId } = useContext(PDContext);
+  const { visit, actorId, gameReader } = useContext(PDContext);
   const chosen = slots.filter(slot => !filters.department || slot.department === filters.department);
   const visible = filterSlots(slots, { ...filters, query: '' }).filter(slot => {
     const person = slot.officer;
@@ -43,7 +47,7 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
   });
   const ranks = unique(chosen, 'rank');
   const open = chosen.filter(slot => slot.state === 'available').length;
-  const assigned = chosen.filter(slot => slot.officer).length;
+  const assigned = chosen.filter(slot => slot.officer && !(gameReader && isTeamPlaceholder(slot))).length;
   return <>
     <div className="pd-departments">
       {['', ...unique(slots, 'department')].map(department => {
@@ -84,6 +88,7 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
       <tbody>
         {visible.map(slot => {
           const person = slot.officer;
+          const placeholder = gameReader && isTeamPlaceholder(slot);
           const manage = canManage(slot);
           const gameLink = needsGameLink(slot, sync.game);
           const link = canLink(slot);
@@ -92,16 +97,16 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
           const service = /^acitve$/i.test(slot.status) ? 'Active' : slot.status;
           return <tr key={slotKey(slot)} data-state={slot.state}>
             <td data-title="Callsign"><b>{slot.callsign || '—'}</b></td>
-            <td data-title="Officer"><div>{person?.icName || '—'}
+            <td data-title="Officer"><div>{placeholder ? 'Sheet placeholder' : person?.icName || '—'}
               {person && <small>{slot.legacyHandle || person.discordId}</small>}</div></td>
             <td data-title="Rank"><div>{slot.rank}<small>{[slot.department, ...(slot.units || [])].join(' · ')}</small></div></td>
             <td data-title="Badge">{person?.badge ? '#' + person.badge : '—'}</td>
-            <td data-title="Strikes">{person ? <span className="pd-strikes" data-level={person.strikes}>{person.strikes}/3</span> : '—'}</td>
+            <td data-title="Strikes">{person && !placeholder ? <span className="pd-strikes" data-level={person.strikes}>{person.strikes}/3</span> : '—'}</td>
             <td data-title="Status"><div><span className="pd-state">{status}</span>{person && service && <small>{service}</small>}</div></td>
             <td>{own ? <small>Your record</small> : <div className="pd-rec-actions">
               {editOfficer && (!sync.bridge || sync.bridge.online) && slot.state !== 'pending' && <button type="button" className="pd-link pd-rec-direct"
                 onClick={() => editOfficer(slot)} title={slot.department + ' · ' + slot.callsign}>
-                {gameLink ? 'Link FiveM' : person ? 'Edit officer' : 'Assign officer'}
+                {gameLink ? 'Link FiveM' : placeholder ? 'Review placeholder' : person ? 'Edit officer' : 'Assign officer'}
               </button>}
               {edit && person?.badge && person.icName && (manage || link) &&
                 <button type="button" className="pd-link" disabled={!sync.rosterReady}
@@ -121,8 +126,10 @@ function Positions({ slots, sync, edit, nextBadge, editOfficer, filters, setFilt
 }
 
 export default function Roster() {
-  const { data, loading, error, refresh } = useResource('/state');
-  const { visit } = useContext(PDContext);
+  const { visit, gameReader } = useContext(PDContext);
+  const [source, setSource] = useState('positions');
+  const live = gameReader && source !== 'website';
+  const { data, loading, error, refresh } = useResource(live ? '/game-roster' : '/state');
   const [selected, select] = useState(null);
   const [message, setMessage] = useState('');
   const [filters, setFilters] = useState(defaults);
@@ -137,10 +144,16 @@ export default function Roster() {
       <button type="button" className="pd-link" onClick={() => visit('management')}>Interviews <ArrowRight size={16} /></button>
       <Refresh busy={loading} onClick={refresh} label="Refresh roster" />
     </div>
-    {loading && <Status label="Loading the roster" />}
-    <Success message={message} />
+    {gameReader && <RosterSources source={source} data={live ? data : null} onChange={next => {
+      setMessage('');
+      setSource(next);
+    }} />}
+    {loading && <Status label={live ? 'Loading FiveM records' : 'Loading the roster'} />}
+    {!live && <Success message={message} />}
     <Problem error={error} retry={refresh} />
-    {data && <>
+    {live && data && <GameRoster key={source} source={source} data={data} />}
+    {!live && data && <>
+      {gameReader && <p className="pd-caption">Website roster and department history. FiveM positions and police characters are listed separately.</p>}
       <Connections sync={data.sync} />
       {data.sync.rosterReady && typeof data.sync.websiteOnly === 'boolean'
         ? <Records refreshRoster={success}>{edit => <Positions slots={data.slots} sync={data.sync} edit={edit} filters={filters} setFilters={setFilters}
