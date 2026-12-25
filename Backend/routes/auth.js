@@ -3,7 +3,7 @@ const { getAllowedOrigins, parseOrigin } = require('../origins');
 const { identify } = require('../auth/discord');
 const { sessions, browser, randomKey, isKey } = require('../auth/sessions');
 const { lifetime } = require('../auth/browserSessions');
-const { identifySession, bearer } = require('../middleware/auth');
+const { identifySession, bearer, unavailable } = require('../middleware/auth');
 
 router.use((req, res, next) => {
     res.set({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' });
@@ -54,11 +54,13 @@ router.get('/discord/callback', async (req, res) => {
     if (typeof code !== 'string' || !code) return res.redirect(flow.origin + '/?login=cancelled');
     try {
         const identity = await identify(code, settings.redirectUri);
-        const ticket = sessions.issue({ ...identity, origin: flow.origin }, flow.challenge);
+        const ticket = identity.refreshToken
+            ? await browser().issueLogin(identity, flow.origin, flow.challenge)
+            : sessions.issue({ ...identity, origin: flow.origin }, flow.challenge);
         // Only a short-lived, single-use browser-bound code crosses the redirect.
         res.redirect(flow.origin + '/#ticket=' + ticket);
     } catch (error) {
-        console.warn('[AUTH] Discord sign-in failed', error.status || 'unavailable');
+        console.warn('[AUTH] Sign-in failed', error.dependency === 'discord' ? 'discord' : 'session', error.status || 'unavailable');
         res.redirect(flow.origin + '/?login=unavailable');
     }
 });
@@ -74,16 +76,21 @@ function deliver(res, origin, { sid, refresh, token, expiresAt }) {
 router.post('/exchange', async (req, res) => {
     try {
         const origin = req.get('Origin');
-        const identity = sessions.consume(req.body?.ticket, req.body?.verifier, origin);
-        if (!identity) return res.status(401).json({ message: 'Sign-in expired. Please try again.' });
-        if (!identity.refreshToken) return res.json({ token: sessions.temporary(identity) });
-        deliver(res, identity.origin, await browser().start(identity, identity.origin));
-    } catch {
-        res.status(503).json({ message: 'Sign-in is busy. Please try again shortly.' });
+        const { ticket, verifier } = req.body || {};
+        const identity = sessions.consume(ticket, verifier, origin);
+        if (identity) return res.json({ token: sessions.temporary(identity) });
+        if (isKey(ticket) && isKey(verifier) && getAllowedOrigins().includes(origin)) {
+            const result = await browser().redeemLogin(ticket, verifier, origin);
+            if (result) return deliver(res, origin, result);
+        }
+        return res.status(401).json({ message:'Sign-in expired. Please try again.' });
+    } catch (error) {
+        return unavailable(res,error,'exchange');
     }
 });
 
-router.get('/me', identifySession, (req, res) => res.json(req.user));
+router.get('/me', (req,res,next) => identifySession(req,res,next,{refreshRoles:req.query.refresh==='1'}),
+    (req, res) => res.json(req.user));
 
 router.post('/refresh', async (req, res) => {
     const origin = req.get('Origin');
@@ -95,7 +102,7 @@ router.post('/refresh', async (req, res) => {
         if (!next) return res.sendStatus(401);
         if (next.stale) return res.sendStatus(409);
         deliver(res, origin, next);
-    } catch { res.sendStatus(503); }
+    } catch (error) { return unavailable(res,error,'refresh'); }
 });
 
 router.post('/logout', async (req, res) => {
@@ -110,7 +117,7 @@ router.post('/logout', async (req, res) => {
             const name = 'lsr_refresh_' + id;
             if (!await browser().logout(id, req.cookies?.[name], token, origin)) return res.sendStatus(401);
             res.clearCookie(name, cookie(origin));
-        } catch { return res.sendStatus(503); }
+        } catch (error) { return unavailable(res,error,'logout'); }
     }
     sessions.revoke(token);
     res.status(204).end();

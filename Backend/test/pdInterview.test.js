@@ -19,22 +19,26 @@ test.beforeEach(() => {
     db.query = async (sql, values) => {
         if (sql.startsWith('SELECT id, discord_id')) return [[{...row}]];
         if (sql.includes("SET interview_delivery='sending'")) {
-            if (row.interview_delivery !== 'pending' || row.retry > values[1]) return [{affectedRows:0}];
+            if (!['pending','sending'].includes(row.interview_delivery) || row.retry > values[2] || row.interview_at!==values[3]) return [{affectedRows:0}];
             row.interview_delivery = 'sending';
+            row.retry = values[0];
             claimCount++;
             return [{affectedRows:1}];
         }
         if (sql.includes("SET interview_delivery='posting'")) {
-            if (row.interview_delivery !== 'sending' || row.interview_at !== values[2] || row.decided) return [{affectedRows:0}];
+            if (row.interview_delivery !== 'sending' || row.interview_at !== values[2] || row.retry !== values[3] || row.decided) return [{affectedRows:0}];
             row.interview_delivery = 'posting';
+            row.retry = values[0];
             return [{affectedRows:1}];
         }
-        if (sql.startsWith('UPDATE pd_applications SET interview_delivery=?')) {
-            if (!['sending','posting'].includes(row.interview_delivery)) return [{affectedRows:0}];
+        if (sql.includes('SET interview_delivery=?')) {
+            if (row.interview_delivery!==values[4] || row.retry!==values[5]) return [{affectedRows:0}];
             [row.interview_delivery,row.messageId,row.retry] = values;
             return [{affectedRows:1}];
         }
-        if (sql.startsWith('SELECT id FROM pd_applications')) return [row.interview_delivery === 'pending' ? [{ id: row.id }] : []];
+        if (sql.startsWith('SELECT id, interview_delivery')) return [row.interview_at &&
+            ['pending','sending','posting'].includes(row.interview_delivery) && row.retry <= values[0]
+                ? [{ id:row.id, interview_delivery:row.interview_delivery, interview_retry_at:row.retry }] : []];
         throw new Error('Unexpected statement');
     };
     global.fetch = async (url, options) => {
@@ -113,4 +117,56 @@ test('uncertain POST never blindly resends', async () => {
     assert.equal(await pdInterview.send(row.id),'unconfirmed');
     await pdInterview.send(row.id);
     assert.deepEqual(calls,['GET','POST']);
+});
+test('a committed application responds while Discord is still slow and finishes once', async () => {
+    const request = global.fetch;
+    let release;
+    const paused = new Promise(resolve => { release = resolve; });
+    global.fetch = async (...args) => { await paused; return request(...args); };
+    assert.equal(await pdInterview.sendAfterApproval(row.id, 10), 'pending');
+    assert.equal(row.interview_delivery,'sending');
+    await pdInterview.runOnce();
+    assert.equal(claimCount,1);
+    release();
+    await pdInterview.stop();
+    assert.equal(row.interview_delivery,'sent');
+    assert.equal(calls.filter(c=>c.options.method==='POST').length,1);
+});
+test('a restart recovers a lost preflight but never replays a lost receipt', async () => {
+    row.interview_delivery='sending';
+    row.retry=Date.now()-500;
+    await pdInterview.runOnce();
+    assert.equal(row.interview_delivery,'sent');
+    row.interview_delivery='posting';
+    row.retry=Date.now()-500;
+    await pdInterview.runOnce();
+    await pdInterview.runOnce();
+    assert.equal(row.interview_delivery,'unconfirmed');
+    assert.equal(calls.filter(c=>c.options.method==='POST').length,1);
+});
+test('an obsolete preflight cannot take over or invalidate the replacement worker', async () => {
+    global.fetch = async (_, options) => {
+        assert.equal(options.method,'GET');
+        row.retry+=45000;
+        return Response.json({id:channel,guild_id:guild,type:0});
+    };
+    await pdInterview.send(row.id);
+    assert.equal(row.interview_delivery,'sending');
+    assert.ok(row.retry>Date.now()+50000);
+});
+test('a Discord rate limit at channel lookup is respected before reclaiming', async () => {
+    global.fetch = async () => new Response(null,{status:429,headers:{'retry-after':'120.123'}});
+    assert.equal(await pdInterview.send(row.id),'pending');
+    assert.ok(row.retry>Date.now()+119000 && Number.isSafeInteger(row.retry));
+});
+test('result notifications require the correct channel receipt and retain Discord retry timing', async () => {
+    const {notify}=require('../pd/discord');
+    const event={id:'a'.repeat(24),action:'decline',icName:'Test Candidate',discordId:user};
+    const resultChannel='1519956243144511558';
+    global.fetch=async()=>Response.json({id:'123456789012345678',channel_id:resultChannel});
+    await notify(event);
+    global.fetch=async()=>Response.json({id:'123456789012345678',channel_id:channel});
+    await assert.rejects(notify(event),/receipt/);
+    global.fetch=async()=>new Response(null,{status:429,headers:{'retry-after':'120.25'}});
+    await assert.rejects(notify(event),{code:'discord_429',retryAfterMs:120250});
 });

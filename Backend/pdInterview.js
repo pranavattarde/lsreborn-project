@@ -59,27 +59,40 @@ async function request(path, method, body) {
         body: body && JSON.stringify(body)
     });
 }
-async function update(id, state, messageId = null, retryAt = 0) {
-    await db.query("UPDATE pd_applications SET interview_delivery=?, interview_message_id=?, interview_retry_at=? WHERE id=? AND interview_delivery IN ('sending','posting')",
-        [state, messageId, retryAt, id]);
+async function update(lease, state, messageId = null, retryAt = 0) {
+    // The stage and deadline identify the worker that owns this attempt.
+    // A resumed preflight cannot overwrite a later delivery or a decision.
+    const [result] = await db.query(`UPDATE pd_applications
+        SET interview_delivery=?, interview_message_id=?, interview_retry_at=?
+        WHERE id=? AND interview_delivery=? AND COALESCE(interview_retry_at,0)=?`,
+        [state, messageId, retryAt, lease.id, lease.stage, lease.until ?? 0]);
+    return result.affectedRows === 1;
 }
-async function beginPost(id, time) {
+async function beginPost(lease, time) {
     // The result transaction locks this same row and cancels pending or
     // preflight work. Never hold a database connection while calling Discord.
     const sql = "UPDATE pd_applications SET interview_delivery='posting', interview_retry_at=?" +
-        " WHERE id=? AND status='approved' AND interview_delivery='sending' AND interview_at=?";
-    const values = [Date.now() + 15000, id, time];
+        " WHERE id=? AND status='approved' AND interview_delivery='sending' AND interview_at=? AND interview_retry_at=?";
+    const until = Date.now() + 15000;
+    const values = [until, lease.id, time, lease.until];
+    let claim;
     try {
-        const [claim] = await db.query(sql +
+        [claim] = await db.query(sql +
             ' AND NOT EXISTS (SELECT 1 FROM pd_decisions d WHERE d.application_id=pd_applications.id)', values);
-        return claim.affectedRows === 1;
     } catch (err) {
         // The original scheduler also runs on installations without the PD
         // portal. Permission failures and connection errors must not bypass it.
         if (!['ER_NO_SUCH_TABLE','42P01'].includes(err.code) || !/pd_decisions/i.test(err.message)) throw err;
-        const [claim] = await db.query(sql, values);
-        return claim.affectedRows === 1;
+        [claim] = await db.query(sql, values);
     }
+    if (claim.affectedRows !== 1) return false;
+    lease.stage = 'posting';
+    lease.until = until;
+    return true;
+}
+function retryAt(response) {
+    const seconds = Number(response?.headers?.get('retry-after'));
+    return Date.now() + Math.max(60000, Number.isFinite(seconds) ? Math.ceil(seconds * 1000) : 0);
 }
 async function deliver(id) {
     const token = botToken(), channel = destination();
@@ -87,12 +100,17 @@ async function deliver(id) {
     const [[row]] = await db.query("SELECT id, discord_id, character_name, interview_at, interview_delivery FROM pd_applications WHERE id=? AND status='approved'", [id]);
     if (!row) return 'unavailable';
     if (!row.interview_at) return 'unscheduled';
-    if (row.interview_delivery !== 'pending') return row.interview_delivery || 'unscheduled';
-    const [claimed] = await db.query("UPDATE pd_applications SET interview_delivery='sending' WHERE id=? AND status='approved' AND interview_delivery='pending' AND interview_retry_at<=?",
-        [id, Date.now()]);
+    if (!['pending','sending'].includes(row.interview_delivery)) return row.interview_delivery || 'unscheduled';
+    const now = Date.now();
+    const lease = { id, stage:'sending', until:now + 45000 };
+    // A lost preflight is safe to reclaim because the POST is fenced below.
+    const [claimed] = await db.query(`UPDATE pd_applications SET interview_delivery='sending', interview_retry_at=?
+        WHERE id=? AND status='approved' AND interview_delivery IN ('pending','sending')
+        AND COALESCE(interview_retry_at,0)<=? AND interview_at=?`,
+        [lease.until, id, now, row.interview_at]);
     if (!claimed.affectedRows) return 'pending';
     if (!validSchedule(row.interview_at)) {
-        await update(id, 'expired');
+        await update(lease, 'expired');
         return 'expired';
     }
     // Validate the destination and only ping the application owner's Discord ID.
@@ -101,32 +119,38 @@ async function deliver(id) {
     try {
         body = notification(row);
     } catch {
-        await update(id, 'invalid');
+        await update(lease, 'invalid');
         return 'invalid';
     }
     try {
         const response = await request('/channels/' + channel, 'GET');
         if (!response.ok) {
             await response.body?.cancel();
-            await update(id, 'pending', null, Date.now() + 60000);
+            await update(lease, 'pending', null, retryAt(response));
             return 'pending';
         }
         const result = await response.json();
         if (result.id !== channel || result.guild_id !== guild() || ![0, 5].includes(result.type)) {
-            await update(id, 'invalid');
+            await update(lease, 'invalid');
             return 'invalid';
         }
     } catch {
-        await update(id, 'pending', null, Date.now() + 60000);
+        await update(lease, 'pending', null, retryAt());
         return 'pending';
     }
     if (!validSchedule(row.interview_at)) {
-        await update(id, 'expired');
+        await update(lease, 'expired');
         return 'expired';
     }
-    if (!await beginPost(id, row.interview_at)) {
-        await update(id, 'superseded');
+    if (!await beginPost(lease, row.interview_at)) {
+        await update(lease, 'superseded');
         return 'superseded';
+    }
+    // A slow database lock can consume most of the 15s lease. Avoid
+    // starting a new request that can overlap a recorded outcome.
+    if (lease.until <= Date.now() + 5000 || !validSchedule(row.interview_at)) {
+        await update(lease, 'pending');
+        return 'pending';
     }
     let response;
     try {
@@ -134,28 +158,26 @@ async function deliver(id) {
     } catch {
         // Discord may have accepted the message despite a network failure.
         // Never blindly duplicate an uncertain delivery; staff can reconcile it.
-        await update(id, 'unconfirmed');
+        await update(lease, 'unconfirmed');
         return 'unconfirmed';
     }
     if (!response.ok) {
         const status = response.status;
-        const retry = Number(response.headers.get('retry-after'));
         await response.body?.cancel();
         if (status >= 400 && status < 500 && status !== 408) {
-            await update(id, 'pending', null, Date.now() + Math.max(60000, Number.isFinite(retry) ? retry * 1000 : 0));
+            await update(lease, 'pending', null, retryAt(response));
             return 'pending';
         }
-        await update(id, 'unconfirmed');
+        await update(lease, 'unconfirmed');
         return 'unconfirmed';
     }
     try {
         const message = await response.json();
         if (!validId(message.id) || message.channel_id !== channel) throw new Error('Unexpected message response');
-        await update(id, 'sent', message.id);
-        return 'sent';
+        return await update(lease, 'sent', message.id) ? 'sent' : 'unconfirmed';
     } catch {
         // The HTTP success is real but its durable receipt was not confirmed.
-        await update(id, 'unconfirmed').catch(() => {});
+        await update(lease, 'unconfirmed').catch(() => {});
         return 'unconfirmed';
     }
 }
@@ -167,12 +189,32 @@ function send(id) {
     inFlight.add(work);
     return work;
 }
+async function sendAfterApproval(id, waitMs = 1800) {
+    let timeout;
+    try {
+        return await Promise.race([
+            send(id),
+            new Promise(resolve => { timeout = setTimeout(resolve, waitMs, 'pending'); })
+        ]);
+    } finally {
+        clearTimeout(timeout);
+    }
+}
 function runOnce() {
     if (running) return running;
     if (!botToken() || !validId(destination())) return Promise.resolve();
     running = (async () => {
-        const [rows] = await db.query("SELECT id FROM pd_applications WHERE status='approved' AND interview_at IS NOT NULL AND interview_delivery='pending' AND interview_retry_at<=? ORDER BY interview_retry_at, id LIMIT 8", [Date.now()]);
-        for (const row of rows) await send(row.id);
+        const [rows] = await db.query(`SELECT id, interview_delivery, interview_retry_at FROM pd_applications
+            WHERE status='approved' AND interview_at IS NOT NULL
+            AND interview_delivery IN ('pending','sending','posting') AND COALESCE(interview_retry_at,0)<=?
+            ORDER BY interview_retry_at, id LIMIT 8`, [Date.now()]);
+        for (const row of rows) {
+            if (row.interview_delivery === 'posting') {
+                // A restart after POST can lose the receipt. Require a human
+                // check instead of posting a second invitation.
+                await update({ id:row.id, stage:'posting', until:row.interview_retry_at }, 'unconfirmed');
+            } else await send(row.id);
+        }
     })().catch(() => console.warn('[PD INTERVIEW] Retry worker deferred.')).finally(() => { running = null; });
     return running;
 }
@@ -187,4 +229,4 @@ async function stop() {
     await running;
     await Promise.allSettled([...inFlight]);
 }
-module.exports = { validSchedule, formatSchedule, notification, destination, send, runOnce, start, stop };
+module.exports = { validSchedule, formatSchedule, notification, destination, send, sendAfterApproval, runOnce, start, stop };

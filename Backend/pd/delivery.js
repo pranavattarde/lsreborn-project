@@ -5,6 +5,7 @@ const db = require('../db');
 const { transaction } = require('../operations');
 const { gameMode,viaRelay } = require('./workspace');
 const discord = require('./discord');
+const saleRole = require('./saleRole');
 const { requireThat } = require('./personnel');
 
 const gameCodes = new Set(['offline','identity_mismatch','mapping_missing','job_conflict','callsign_conflict',
@@ -36,29 +37,41 @@ function bridgeOnly(req, res, next) {
 async function claim(destination, limit) {
     return transaction(async conn => {
         const now = Date.now();
-        const [jobs] = await conn.query(`SELECT d.event_id,d.attempts,e.payload
+        const [jobs] = await conn.query(`SELECT d.event_id,d.attempts,d.state,e.payload
             FROM pd_delivery d JOIN pd_decisions e ON e.event_id=d.event_id
-            WHERE d.destination=? AND d.state='pending' AND d.due_ms<=?
-              AND (d.destination<>'discord' OR NOT EXISTS (SELECT 1 FROM pd_delivery n
+            WHERE d.destination=? AND (d.state='pending' OR (d.destination='discord' AND d.state='posting'))
+              AND d.due_ms<=?
+              AND (d.destination NOT IN ('discord','sale') OR NOT EXISTS (SELECT 1 FROM pd_delivery n
                   WHERE n.event_id=d.event_id AND n.destination='native' AND n.state<>'sent'))
             ORDER BY e.seq_no LIMIT ? FOR UPDATE`, [destination, now, limit]);
         for (const job of jobs) {
-            await conn.query(`UPDATE pd_delivery SET attempts=attempts+1, due_ms=?
-                WHERE event_id=? AND destination=?`, [now + 120000, job.event_id, destination]);
+            // A restart between a Discord POST and the receipt can leave a
+            // message on the channel. Hold it for review, never auto-repost.
+            if (job.state==='posting') {
+                await conn.query(`UPDATE pd_delivery SET state='blocked',issue='discord_unavailable',due_ms=0
+                    WHERE event_id=? AND destination='discord' AND state='posting'`,[job.event_id]);
+                continue;
+            }
+            await conn.query(`UPDATE pd_delivery SET attempts=attempts+1, due_ms=?, state=?
+                WHERE event_id=? AND destination=?`,
+                [now + 120000, destination==='discord' ? 'posting' : 'pending', job.event_id, destination]);
         }
-        return jobs.map(j => ({ event:JSON.parse(j.payload), attempt:j.attempts + 1 }));
+        return jobs.filter(j=>j.state==='pending').map(j => ({ event:JSON.parse(j.payload), attempt:j.attempts + 1 }));
     });
 }
-async function finish(id, destination, attempt, issue = null) {
+async function finish(id, destination, attempt, issue = null, retryAfterMs = 0) {
     const waitForLogin = issue === 'offline';
-    const hold = issue && !waitForLogin && (
-        attempt >= 6 || issue === 'sheet_conflict' || issue === 'discord_unconfigured'
+    // Only an explicit rejection confirms that no message was created.
+    if (destination==='discord' && issue && issue!=='discord_unconfigured' &&
+        (!/^discord_4\d\d$/.test(issue) || issue==='discord_408')) issue='discord_unavailable';
+    const hold = destination==='sale' ? issue && !['sale_429','sale_unavailable'].includes(issue) : issue && !waitForLogin && (
+        attempt >= 6 || issue === 'sheet_conflict' || issue === 'discord_unconfigured' || issue === 'discord_unavailable'
         || (destination === 'game' && !['job_update_failed','unexpected'].includes(issue)));
     const state = !issue ? 'sent' : hold ? 'blocked' : 'pending';
-    const delay = waitForLogin ? 20000 : Math.min(300000, 3000 * 2 ** Math.min(attempt, 6));
+    const delay = waitForLogin ? 20000 : Math.max(retryAfterMs,Math.min(300000, 3000 * 2 ** Math.min(attempt, 6)));
     await db.query(`UPDATE pd_delivery SET state=?,issue=?,due_ms=?
-        WHERE event_id=? AND destination=? AND attempts=? AND state='pending'`,
-        [state, issue, issue ? Date.now() + delay : 0, id, destination, attempt]);
+        WHERE event_id=? AND destination=? AND attempts=? AND state=?`,
+        [state, issue, issue ? Date.now() + delay : 0, id, destination, attempt, destination==='discord'?'posting':'pending']);
 }
 async function pull() {
     const jobs = await claim('game', 10);
@@ -79,18 +92,24 @@ async function acknowledge({id,ok,code}) {
 function worker() {
     let timer, active, stopped = false;
     async function run() {
-        for (const destination of (require('./workspace').native ? ['native','discord'] : ['discord'])) {
+        for (const destination of (require('./workspace').native ? ['native','sale','discord'] : ['discord'])) {
+            if (destination==='sale' && saleRole.paused()) continue;
             for (let i=0; i<10 && !stopped; i++) {
                 const [job] = await claim(destination, 1);
                 if (!job) break;
-                let issue;
+                let issue, retryAfterMs;
                 try {
                     if (destination==='native') await require('./native').send(job.event);
+                    else if (destination==='sale') await saleRole.sync(job.event);
                     else await discord.notify(job.event);
                 } catch (error) {
-                    issue = /^discord_(?:unconfigured|\d{3})$/.test(error.code) ? error.code : destination + '_unavailable';
+                    const allowed = destination==='sale' ? /^sale_(?:unconfigured|conflict|403|404|429)$/ :
+                        /^discord_(?:unconfigured|\d{3})$/;
+                    issue = allowed.test(error.code) ? error.code : destination + '_unavailable';
+                    if (issue.endsWith('_429')) retryAfterMs=error.retryAfterMs;
                 }
-                await finish(job.event.id, destination, job.attempt, issue);
+                await finish(job.event.id, destination, job.attempt, issue, retryAfterMs);
+                if (issue?.endsWith('_429')) break;
             }
         }
     }

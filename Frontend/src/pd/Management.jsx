@@ -11,7 +11,8 @@ const labels = {
   appoint: 'Appointed', decline: 'Interview declined', fire: 'Service terminated',
   strike: 'Strikes updated', transfer: 'Assignment changed', link: 'Officer linked', correct: 'Details corrected', overturn: 'Strike removed'
 };
-const integrations = { website: 'Website', game: 'FiveM', native: 'FiveM roster', sheet: 'Sheets', discord: 'Discord' };
+const integrations = { website: 'Website', game: 'FiveM', native: 'FiveM roster', sheet: 'Sheets', discord: 'Discord', sale: 'SALE role' };
+const saleDelivery = { pending: 'Queued', sending: 'Updating', sent: 'Synced', blocked: 'Needs review' };
 const issueHelp = {
   native_unavailable: 'Check the FiveM position and retry the roster update. The announcement waits for confirmation.',
   offline: 'Waiting for the officer to join FiveM on the linked character.',
@@ -31,6 +32,12 @@ const issueHelp = {
   discord_403: 'Check that the bot can view the channel, send messages and embed links.',
   discord_404: 'Check the configured channel ID and bot access.',
   discord_429: 'Discord is busy. Allow time before retrying.',
+  sale_unconfigured: 'Configure the website bot and SALE role before retrying.',
+  sale_403: 'Check Manage Roles permission and move the bot’s role above SALE.',
+  sale_404: 'Check the Discord member and SALE role in the server.',
+  sale_429: 'Discord is rate limiting role changes. Wait before retrying.',
+  sale_conflict: 'Check the officer’s latest assignment before retrying this role change.',
+  sale_unavailable: 'Discord could not confirm the role update. Check the member’s roles and retry if necessary.',
   discord_unavailable: 'Check the response channel for a posted notice before retrying.'
 };
 
@@ -95,7 +102,7 @@ function Officers({ slots, ready, game, choose, native }) {
     </div>
     {gameReader && <p className="pd-caption">{native
       ? access.management ? 'Use Management for account links, transfers, strikes and dismissals. Edit service status and units in FiveM positions.'
-        : 'Link accounts and transfer officers below your grade. Contact PD management for disciplinary actions.'
+        : 'Link accounts, transfer officers and record strikes. Only SALE Management can dismiss an officer.'
       : 'Link Discord to manage an imported officer on the website. See Roster for FiveM positions and police characters.'}</p>}
     {!officers.length ? <Empty icon={Users} title={query ? 'No matching officers' : gameReader && !native ? 'No website officer records' : 'No officers on the roster'} /> :
       <ul className="pd-results">
@@ -141,12 +148,14 @@ function Activity({ history, success }) {
         {event.reason && <p>{event.reason}</p>}
         <div className="pd-delivery">
           {Object.entries(integrations).filter(([key]) => event.delivery?.[key]).map(([key, name]) =>
-            <span key={key} data-status={event.delivery[key]}>{name} · {key === 'website' ? 'Saved' : event.delivery[key]}</span>
+            <span key={key} data-status={event.delivery[key]}>{name} · {key === 'website' ? 'Saved' :
+              key === 'sale' ? saleDelivery[event.delivery[key]] || event.delivery[key] : event.delivery[key]}</span>
           )}
         </div>
         {Object.keys(integrations).map(key => event.issues?.[key] &&
           <p key={key} className="pd-warning">{integrations[key]} · {issueHelp[event.issues[key]] || event.issues[key]}</p>)}
-        {access.management && Object.values(event.delivery || {}).includes('blocked') && <button className="pd-link"
+        {(access.management || (access.canManage && ['appoint', 'decline', 'strike', 'transfer', 'link', 'correct'].includes(event.action))) &&
+          Object.values(event.delivery || {}).includes('blocked') && <button className="pd-link"
           disabled={pending} onClick={() => submit('/events/' + encodeURIComponent(event.id) + '/retry', {}, success)}>
           Retry blocked deliveries
         </button>}
@@ -200,7 +209,7 @@ export default function Management() {
     <Problem error={error} retry={refresh} />
     {data && <>
       <Connections sync={data.sync} />
-      {gameReader && !access.legacy && (access.grade === null
+      {gameReader && !access.legacy && !access.rankUnavailable && (access.grade === null
         ? <p role="status" className="pd-warning">We couldn’t verify your rank. Check your Discord username on the roster and make sure your rank matches the MDT. You can still decline interviews.</p>
         : <p className="pd-caption">{access.rank || 'PD'} · Grade {access.grade}. You can only assign positions and manage officers below your rank.</p>)}
       {gameReader && data.sync.jobSync && Number.isInteger(data.sync.reviewCount) && <div className="pd-toolbar pd-job-review">

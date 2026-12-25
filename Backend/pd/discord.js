@@ -38,12 +38,20 @@ async function notify(event) {
         headers:{Authorization:'Bot ' + botToken(), 'Content-Type':'application/json'},
         body:JSON.stringify(announcement(event)),
     });
-    await response.body?.cancel();
-    if (!response.ok) throw Object.assign(new Error(), {code:'discord_' + response.status});
+    if (!response.ok) {
+        const delay = Math.ceil(Number(response.headers.get('retry-after')) * 1000);
+        await response.body?.cancel();
+        throw Object.assign(new Error(), {
+            code:'discord_' + response.status,
+            retryAfterMs:Number.isSafeInteger(delay) && delay>0 ? delay : 15000
+        });
+    }
+    const receipt=await response.json();
+    if (!snowflake(receipt.id) || receipt.channel_id!==channel) throw new Error('Missing Discord receipt.');
 }
 // Read the effective permissions without sending a test message.
-async function channelReady() {
-    if (!configured()) return 'unconfigured';
+async function channelReady(id = channel) {
+    if (!configured() || !snowflake(id)) return 'unconfigured';
     async function read(path) {
         const response = await fetch('https://discord.com/api/v10' + path, {
             redirect:'error', signal:AbortSignal.timeout(6000), headers:{Authorization:'Bot ' + botToken()}
@@ -54,9 +62,9 @@ async function channelReady() {
     try {
         const bot = await read('/users/@me');
         const [member,roles,target] = await Promise.all([
-            read('/guilds/'+guild()+'/members/'+bot.id), read('/guilds/'+guild()+'/roles'), read('/channels/'+channel)
+            read('/guilds/'+guild()+'/members/'+bot.id), read('/guilds/'+guild()+'/roles'), read('/channels/'+id)
         ]);
-        if (target.guild_id!==guild() || ![0,5].includes(target.type)) return 'channel mismatch';
+        if (target.id!==id || target.guild_id!==guild() || ![0,5].includes(target.type)) return 'channel mismatch';
         const active = id => member.roles.includes(id);
         let permissions=roles.filter(r=>r.id===guild() || active(r.id))
             .reduce((v,r)=>v | BigInt(r.permissions),0n);
@@ -66,7 +74,7 @@ async function channelReady() {
             permissions &= ~matches.reduce((v,o)=>v | BigInt(o.deny),0n);
             permissions |= matches.reduce((v,o)=>v | BigInt(o.allow),0n);
         }
-        const required=1024n | 2048n | 16384n;
+        const required=1024n | 2048n | (id===channel ? 16384n : 0n);
         return (permissions & required)===required ? 'ready' : 'missing channel permissions';
     } catch { return 'unverified'; }
 }

@@ -151,8 +151,8 @@ export default function Roster() {
       {access.canManage && <button type="button" className="pd-link" onClick={() => visit('management')}>Interviews <ArrowRight size={16} /></button>}
       <Refresh busy={loading} onClick={refresh} label="Refresh roster" />
     </div>
-    {live && !access.legacy && access.grade === null && <p role="status" className="pd-warning">
-      Your FiveM police grade is unavailable. Ask PD management to link your Discord account and citizen ID before changing assignments.
+    {live && access.canManage && !access.legacy && !access.rankUnavailable && access.grade === null && <p role="status" className="pd-warning">
+      Your rank is unavailable. Check your Discord username on the roster and your MDT rank before changing assignments.
     </p>}
     {(gameReader || !access.management) && <RosterSources source={source} data={live ? data : null} onChange={next => {
       setMessage('');

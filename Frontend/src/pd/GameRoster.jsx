@@ -55,7 +55,7 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
   const { submit, pending, error } = useCommand();
   const [name, setName] = useState(row.icName);
   const [citizenId, setCitizenId] = useState('');
-  const linked = row.managed || !!row.citizenId;
+  const linked = row.managed || !!row.citizenId || (!access.management && !!row.icName);
   const assigning = jobSync && !linked && !row.icName && !row.badge;
   const [number, setNumber] = useState(row.badge);
   const [status, setStatus] = useState(row.icName ? row.status : 'Active');
@@ -94,7 +94,7 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
           onChange={e => setConfirmed(e.target.checked)} />Clear the assignment and details for callsign {row.callsign}{row.icName && ' · ' + row.icName}</label>
       </> : <>
         {linked ? <div>
-          <p className="pd-caption">{row.citizenId ? 'FiveM citizen ID · ' + row.citizenId + '. ' : ''}Use Management for account links, transfers and dismissals.</p>
+          <p className="pd-caption">{row.citizenId ? 'FiveM citizen ID · ' + row.citizenId + '. ' : ''}Use Management for account links, transfers and strikes.</p>
           <button type="button" className="pd-link" disabled={pending} onClick={() => visit('management?officers=1')}>Open officer records</button>
         </div> : !row.icName && <div>
           <p className="pd-caption">For a new recruit, record the interview result in Management to allocate a permanent badge. Use this form to add an existing officer.</p>
@@ -108,7 +108,11 @@ function PositionEditor({ row, close, saved, reload, jobSync }) {
         </div>
         {!row.badge && !linked && <small>Use a badge number from 1015 to 99999999.</small>}
         {assigning && <CitizenId value={citizenId} update={value => setCitizenId(value.citizenId)} />}
-        <label>Service status<input maxLength={12} value={status} placeholder="Active" disabled={pending} onChange={e => setStatus(e.target.value)} /></label>
+        <label>Service status{access.management
+          ? <input maxLength={12} value={status} placeholder="Active" disabled={pending} onChange={e => setStatus(e.target.value)} />
+          : <select value={status} disabled={pending} onChange={e => setStatus(e.target.value)}>
+            {['Active', 'Leave', 'On leave', 'Suspended', 'Inactive'].map(value => <option key={value}>{value}</option>)}
+          </select>}</label>
         {invalidStatus && <p className="pd-warning">Start the status with a letter or number. Use plain text up to 12 characters.</p>}
         <label>Units<input value={units} disabled={pending} placeholder="Separate units with commas" onChange={e => setUnits(e.target.value)} />
           <small>Separate unit names with commas. Each name can contain up to 32 characters.</small>

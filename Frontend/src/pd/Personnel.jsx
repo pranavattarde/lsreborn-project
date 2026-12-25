@@ -102,10 +102,11 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
   const remaining = 3 - Number(person.strikes || 0);
   const own = actorId === values.discordId;
   const choices = application ? ['appoint', 'decline'] : [
-    'transfer', ...(access.management ? ['strike'] : []), ...(access.canFire ? ['fire'] : [])
+    'transfer', ...(access.canManage ? ['strike'] : []), ...(access.canFire ? ['fire'] : [])
   ];
   const restricted = item => (item === 'strike' && remaining <= 0) || (item === 'appoint' && (waiting || !access.canHire)) ||
-    (item === 'transfer' && gameReader && !access.legacy && !slots.some(s => s.canAssign === true && s.state === 'available'));
+    (item === 'transfer' && (waiting || !access.canHire ||
+      (gameReader && !access.legacy && !slots.some(s => s.canAssign === true && s.state === 'available'))));
   const allowed = linking ? action === 'link' : choices.includes(action) && !restricted(action);
   function commit() {
     if (!allowed || own) return;
@@ -156,7 +157,7 @@ export default function Personnel({ waiting, websiteOnly, game, native, jobSync,
           )}
         </select>
       </label>}
-      {gameReader && !access.legacy && access.grade === null &&
+      {gameReader && !access.legacy && !access.rankUnavailable && access.grade === null &&
         <p className="pd-warning">Check your Discord username and rank on the roster against the MDT before assigning a position.</p>}
       {!application && !linking && restricted('transfer') && <p className="pd-caption">No open position is available below your grade.</p>}
       {waiting && <p className="pd-warning">{native

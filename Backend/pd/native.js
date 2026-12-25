@@ -104,10 +104,20 @@ async function send(event){
     const result=await invoke('event',jobEvent(event));
     requireThat(result.confirmed===event.id,'No FiveM confirmation.',503);
 }
-async function accessFor(user){
+async function accessFor(user,{allowMissingRank=false}={}){
     const authority=acl.rosterActor(user,await require('./storage').nativeRecords());
-    const verified=authority.slot ? await module.exports.invoke('rank',authority) : {grade:null};
+    let verified={grade:null};
+    if(authority.slot){
+        try { verified=await module.exports.invoke('rank',authority); }
+        catch(error) {
+            // A game outage cannot grant personnel privileges. Keep the
+            // website queue visible and require a new check before saving.
+            if(!allowMissingRank || error.status!==503)throw error;
+            verified={grade:null,unavailable:true};
+        }
+    }
     const access=acl.flags(authority.tier,verified.grade);
+    if(verified.unavailable)access.rankUnavailable=true;
     if(access.grade!==null)access.rank=authority.slot.rank;
     return {authority,access};
 }

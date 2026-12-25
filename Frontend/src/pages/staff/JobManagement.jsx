@@ -1,16 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ReviewAnswers } from '../../components/AIQualityHUD';
 import { answerLabels } from '../answerLabels';
 import Card from '../../components/Card';
-import { authFetch, getAuthToken } from '../../auth';
+import { authFetch, getAuthToken, serviceMessage } from '../../auth';
 import Modal from '../../components/Modal';
 import ServerModeControl from './ServerModeControl';
 import { canReviewDepartments, canReviewPD } from '../../pd/access';
 import { ToggleLeft, ToggleRight, Loader2, Zap, User, Clock, Shield, Heart, FileText, Briefcase, CheckCircle, XCircle, AlertCircle, ChevronDown, Settings, Calendar, Disc } from 'lucide-react';
 
+async function applicationsFor(department, signal) {
+    const timeout = AbortSignal.timeout(75000);
+    const response = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${department}`, {
+        headers: { Authorization: `Bearer ${getAuthToken()}` }, cache: 'no-store',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    });
+    const rows = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(rows)) {
+        throw Object.assign(new Error(serviceMessage(response, rows, 'Applications are temporarily unavailable.')), { status: response.status });
+    }
+    return rows;
+}
+
 const JobManagement = ({ user }) => {
     const showPD = canReviewPD(user);
-    const [activeTab, setActiveTab] = useState(user.isAdmin ? 'staff' : showPD ? 'pd' : 'ems');
+    const [activeTab, setActiveTab] = useState(showPD ? 'pd' : user.isAdmin ? 'staff' : 'ems');
     const [results, setResults] = useState(null);
     const apps = results?.department === activeTab ? results.rows : [];
     const [revision, setRevision] = useState(0);
@@ -22,6 +35,11 @@ const JobManagement = ({ user }) => {
     const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
     const [interviewApp, setInterviewApp] = useState(null);
     const [interviewAt, setInterviewAt] = useState('');
+    const [interviewError, setInterviewError] = useState('');
+    const [needsCheck, setNeedsCheck] = useState(false);
+    const [listError, setListError] = useState('');
+    const [settingsError, setSettingsError] = useState('');
+    const submitting = useRef(false);
 
     const isAdmin = user.isAdmin;
     const isAuthorized = canReviewDepartments(user);
@@ -35,18 +53,19 @@ const JobManagement = ({ user }) => {
     const canToggleForm = form => form === 'pd' ? user.isPDManagement === true : isAdmin || (form === 'ems' && user.isEMSLead);
 
     const fetchSettings = async signal => {
+        setSettingsError('');
         try {
             const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/settings`, {
                 headers: { Authorization: `Bearer ${getAuthToken()}` }, cache: 'no-store',
                 signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(75000)]) : AbortSignal.timeout(75000)
             });
-            if (!res.ok) throw new Error();
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !Array.isArray(data)) throw new Error(serviceMessage(res, data, 'Form settings are temporarily unavailable.'));
             if (!signal?.aborted) setSettings(Object.fromEntries(data.map(item => [item.form_name, item])));
-        } catch {
+        } catch (err) {
             if (!signal?.aborted) {
                 setSettings({});
-                setUIMessage('Error loading form settings. Please refresh.');
+                setSettingsError(err instanceof TypeError || err.name === 'TimeoutError' ? 'Form settings are temporarily unavailable.' : err.message);
             }
         }
     };
@@ -63,17 +82,23 @@ const JobManagement = ({ user }) => {
         const controller = new AbortController();
         const { signal } = controller;
         setRefreshing(true);
-        setResults(null);
+        setResults(previous => previous?.department === activeTab ? previous : null);
+        setListError('');
         async function load() {
             try {
-                const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}`, {
-                    headers: { Authorization: `Bearer ${getAuthToken()}` }, signal
-                });
-                if (!res.ok) throw new Error();
-                const rows = await res.json();
+                const rows = await applicationsFor(activeTab, signal);
                 if (!signal.aborted) setResults({ department: activeTab, rows });
-            } catch {
-                if (!signal.aborted) setUIMessage('Error loading applications. Please refresh.');
+            } catch (err) {
+                if (!signal.aborted) {
+                    if ([401, 403].includes(err.status)) {
+                        setResults(null);
+                        setSelectedApp(null);
+                        setIsDetailModalOpen(false);
+                        setInterviewApp(null);
+                    }
+                    setListError(err instanceof TypeError || err.name === 'TimeoutError' ?
+                        'Applications are temporarily unavailable.' : err.message);
+                }
             } finally {
                 if (!signal.aborted) setRefreshing(false);
             }
@@ -84,42 +109,100 @@ const JobManagement = ({ user }) => {
 
     const offerInterview = app => {
         setInterviewAt('');
+        setInterviewError('');
+        setNeedsCheck(false);
         setIsDetailModalOpen(false);
         setInterviewApp(app);
     };
 
+    // A lost response can follow a committed approval. Read the decision before
+    // offering another submit, keeping the original time in the open dialog.
+    const checkInterview = async () => {
+        if (!interviewApp || submitting.current) return;
+        submitting.current = true;
+        setLoading(true);
+        try {
+            const rows = await applicationsFor('pd');
+            const current = rows.find(row => row.id === interviewApp.id);
+            setResults({ department: 'pd', rows });
+            if (current?.status === 'pending') {
+                setNeedsCheck(false);
+                setInterviewError('The application is still pending. Check the time before submitting again.');
+            } else {
+                setInterviewApp(null);
+                setUIMessage(current?.status === 'approved' ?
+                    'This interview is already scheduled. Check the application card for the time and Discord delivery.' :
+                    'This application is no longer pending. Review the latest application list.');
+            }
+        } catch (err) {
+            setInterviewError(err instanceof TypeError || err.name === 'TimeoutError' ?
+                'Could not check the application. Please retry the status check.' : err.message);
+        } finally {
+            submitting.current = false;
+            setLoading(false);
+        }
+    };
+
     const handleAction = async (id, status, date) => {
-        if (activeTab === 'pd' && status === 'approved' && !date) {
+        if (loading || submitting.current) return;
+        const scheduling = activeTab === 'pd' && status === 'approved';
+        if (scheduling && !date) {
             const app = apps.find(item => item.id === id);
             if (app) offerInterview(app);
             return;
         }
+        if (scheduling && needsCheck) return;
+        submitting.current = true;
         setLoading(true);
+        setInterviewError('');
+        setUIMessage('');
         try {
             const res = await authFetch(`${import.meta.env.VITE_API_URL || ''}/api/management/${activeTab}/${id}`, {
                 method: 'PUT',
+                signal: AbortSignal.timeout(75000),
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${getAuthToken()}`
                 },
                 body: JSON.stringify({ status, ...(date ? { interviewAt: date } : {}) })
             });
-            if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.message || 'Action failed');
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data?.success) {
+                const auth = ['session_store_unavailable', 'discord_unavailable'].includes(data?.code);
+                const uncertain = !auth && (res.status === 409 || res.status >= 500 || res.ok);
+                throw Object.assign(new Error(serviceMessage(res, data, 'No confirmation received. Check the application before trying again.')), { uncertain });
             }
-            const data = await res.json();
             setInterviewApp(null);
-            if (activeTab === 'pd' && status === 'approved') {
+            // A confirmed decision survives a failed follow-up list request.
+            // Never expose the pending approval control again on that card.
+            setResults(previous => previous?.department !== activeTab ? previous : {
+                ...previous,
+                rows: previous.rows.map(row => row.id !== id ? row : {
+                    ...row, status,
+                    ...(scheduling ? {
+                        interview_at: data.interviewAt || date,
+                        interview_delivery: data.interviewDelivery || 'pending'
+                    } : {})
+                })
+            });
+            if (scheduling) {
                 setUIMessage(data.interviewDelivery === 'sent' ? 'PD interview scheduled and Discord notification sent!' :
-                    'PD interview saved. Discord delivery: ' + (data.interviewDelivery || 'pending') + '. Check the application card before sending anything manually.');
+                    'PD interview saved. Discord delivery is ' + (data.interviewDelivery || 'pending') + '. Refresh applications to check delivery before sending anything manually.');
             } else setUIMessage(`${activeTab.toUpperCase()} application ${status} successfully!`);
-        } catch (e) {
-            setUIMessage(`Error processing action: ${e.message}`);
-        } finally {
             setRevision(current => current + 1);
+        } catch (e) {
+            const interrupted = e instanceof TypeError || e.name === 'TimeoutError';
+            const message = interrupted ? 'No confirmation received. Check the application before trying again.' : e.message;
+            if (scheduling) {
+                setNeedsCheck(interrupted || e.uncertain === true);
+                setInterviewError(message);
+            } else {
+                setUIMessage(`Error processing action: ${message}`);
+                setRevision(current => current + 1);
+            }
+        } finally {
+            submitting.current = false;
             setLoading(false);
-            setTimeout(() => setUIMessage(''), 3000);
         }
     };
 
@@ -216,6 +299,13 @@ const JobManagement = ({ user }) => {
                         {activeTab === 'pd' ? 'Police Department' : activeTab === 'ems' ? 'EMS Department' : activeTab === 'staff' ? 'Staff Applications' : 'Whitelist Config'}
                     </h2>
                     <p className="text-gray-400 text-sm mt-1">Manage applications and status for {activeTab.toUpperCase()}.</p>
+                    {activeTab === 'pd' && showPD && <a className="inline-flex mt-2 items-center gap-2 text-sm font-semibold text-cyan-300 hover:underline" href="/pd#management">
+                        <Shield size={16} aria-hidden /> PD management
+                    </a>}
+                    {activeTab !== 'whitelist' && !listError && <button type="button" disabled={loading || refreshing}
+                        onClick={() => setRevision(current => current + 1)} className="block mt-2 text-sm text-cyan-300 disabled:opacity-50">
+                        {refreshing ? 'Refreshing applications…' : 'Refresh applications'}
+                    </button>}
                 </div>
 
                 {/* STATUS TOGGLE */}
@@ -292,14 +382,20 @@ const JobManagement = ({ user }) => {
                 </div>
             )}
 
+            {settingsError && <p role="alert" className="text-red-200">{settingsError}
+                <button className="ml-3 text-cyan-300" onClick={() => fetchSettings()}>Retry settings</button>
+            </p>}
+            {listError && activeTab !== 'whitelist' && <p role="alert" className="text-red-200">{listError}
+                <button className="ml-3 text-cyan-300" onClick={() => setRevision(current => current + 1)}>Retry applications</button>
+            </p>}
             {uiMessage && (
-                <div className={`p-4 rounded-lg flex items-center gap-3 animate-fade-in ${uiMessage.includes('Error') ? 'bg-red-900/30 border border-red-500/50 text-red-200' : 'bg-green-900/30 border border-green-500/50 text-green-200'}`}>
+                <div role="status" className={`p-4 rounded-lg flex items-center gap-3 animate-fade-in ${uiMessage.includes('Error') ? 'bg-red-900/30 border border-red-500/50 text-red-200' : 'bg-green-900/30 border border-green-500/50 text-green-200'}`}>
                     {uiMessage.includes('Error') ? <AlertCircle size={20} /> : <CheckCircle size={20} />}
                     {uiMessage}
                 </div>
             )}
 
-            {(loading || refreshing) && activeTab !== 'whitelist' ? (
+            {(loading || (refreshing && results?.department !== activeTab)) && activeTab !== 'whitelist' ? (
                 <div className="text-center py-20">
                     <Loader2 className="animate-spin w-10 h-10 text-cyan-500 mx-auto mb-4" />
                     <p className="text-gray-400">Loading department data...</p>
@@ -371,13 +467,16 @@ const JobManagement = ({ user }) => {
                 {interviewApp && <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (interviewAt && !loading) handleAction(interviewApp.id, 'approved', interviewAt); }}>
                     <p className="text-gray-300">IC Name: <strong>{interviewApp.character_name}</strong> · Discord ID: {interviewApp.discord_id}</p>
                     <label className="block text-sm text-gray-300">Interview date &amp; time (IST)
-                        <input type="datetime-local" required value={interviewAt} onChange={e => setInterviewAt(e.target.value)}
+                        <input type="datetime-local" required disabled={loading || needsCheck} value={interviewAt} onChange={e => setInterviewAt(e.target.value)}
                             className="block mt-2 w-full bg-gray-800 border border-gray-600 rounded-lg p-3 text-white" />
                     </label>
                     <p className="text-sm text-gray-400">The Discord bot will tag this applicant, include their IC name, scheduled time, MRPD location and formal attire reminder.</p>
-                    <button disabled={loading || !interviewAt} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg p-3 font-bold text-white" type="submit">
-                        Approve &amp; notify
-                    </button>
+                    {interviewError && <p role="alert" className="rounded-lg border border-red-500/40 p-3 text-sm text-red-200">{interviewError}</p>}
+                    {needsCheck ? <button disabled={loading} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg p-3 font-bold text-white" type="button" onClick={checkInterview}>
+                        {loading ? 'Checking application…' : 'Check application status'}
+                    </button> : <button disabled={loading || !interviewAt} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg p-3 font-bold text-white" type="submit">
+                        {loading ? 'Saving interview…' : 'Approve & notify'}
+                    </button>}
                 </form>}
             </Modal>
 

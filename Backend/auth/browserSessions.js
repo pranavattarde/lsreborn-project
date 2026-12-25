@@ -56,6 +56,32 @@ function createBrowserSessions({ store, secret, issuer, clock = Date.now, member
         await store.insert({ sid, refresh_hash: digest(refresh), rotated_ms: now, expires_ms: now + lifetime, sealed });
         return access(sid, identity.profile.id, refresh);
     }
+    // A callback can land on a different Render worker than the subsequent
+    // exchange. Reserve a short-lived session, with no usable refresh secret,
+    // until the originating tab proves possession of its verifier.
+    const ticketId = ticket => createHash('sha256').update('login:' + ticket).digest('base64url');
+    const binding = (origin, ticket, challenge) => digest(JSON.stringify(['login', origin, ticket, challenge]));
+    async function issueLogin(identity, origin, challenge) {
+        if (!valid(challenge) || !origin) throw new Error('Invalid login flow');
+        const ticket = key(), sid = ticketId(ticket), now = clock();
+        await store.insert({ sid, refresh_hash: binding(origin, ticket, challenge),
+            rotated_ms: now, expires_ms: now + 90_000, sealed: seal(sid, { ...identity, origin }) });
+        return ticket;
+    }
+    async function redeemLogin(ticket, verifier, origin) {
+        if (!valid(ticket) || !valid(verifier) || !origin) return null;
+        const sid = ticketId(ticket);
+        const proof = binding(origin, ticket, createHash('sha256').update(verifier).digest('base64url'));
+        const row = await store.find(sid);
+        if (!row || row.refresh_hash !== proof || row.expires_ms <= clock()) return null;
+        const identity = open(sid, row.sealed);
+        if (identity.origin !== origin) return null;
+        const next = key(), now = clock();
+        // A failed read never spends the ticket. The conditional UPDATE
+        // admits at most one exchange across processes and tabs.
+        if (!await store.rotate(sid, proof, digest(next), now, now + lifetime)) return null;
+        return access(sid, identity.profile.id, next);
+    }
     async function revoke(sid) {
         await store.remove(sid);
         cache.delete(sid);
@@ -80,16 +106,16 @@ function createBrowserSessions({ store, secret, issuer, clock = Date.now, member
     }
     async function member(row, force) {
         const { sid } = row;
+        if (pending.has(sid)) return pending.get(sid);
         const previous = cache.get(sid);
         if (force || !previous || previous.until <= clock()) {
-            if (!pending.has(sid)) {
-                pending.set(sid, fetchMember(row).then(async user => {
-                    // A logout on another worker may have raced the Discord request.
-                    if (!user || !((await store.find(sid))?.expires_ms > clock())) return null;
-                    cache.set(sid, { user, until: clock() + (user.inGuild ? 30_000 : 3_000) });
-                    return user;
-                }).finally(() => pending.delete(sid)));
-            }
+            cache.delete(sid);
+            pending.set(sid, fetchMember(row).then(async user => {
+                // A logout on another worker may have raced the Discord request.
+                if (!user || !((await store.find(sid))?.expires_ms > clock())) return null;
+                cache.set(sid, { user, until: clock() + (user.inGuild ? 30_000 : 3_000) });
+                return user;
+            }).finally(() => pending.delete(sid)));
             return pending.get(sid);
         }
         return previous.user;
@@ -106,16 +132,20 @@ function createBrowserSessions({ store, secret, issuer, clock = Date.now, member
     async function refresh(sid, value, origin) {
         if (!valid(sid) || !valid(value)) return null;
         const row = await store.find(sid);
-        if (!row || row.expires_ms <= clock() || open(sid, row.sealed).origin !== origin) return null;
+        if (!row || row.expires_ms <= clock()) return null;
+        const identity = open(sid, row.sealed);
+        if (identity.origin !== origin) return null;
         const hash = digest(value);
         if (row.refresh_hash !== hash) {
             return row.previous_hash === hash && clock() - row.rotated_ms < 30_000 ? { stale: true } : null;
         }
-        const user = await member(row, true);
-        if (!user) return null;
+        // A refresh rotates a website credential. Every protected request
+        // still goes through userFor, and sensitive writes force new roles.
+        // Do not require two Discord calls to restore a valid browser session.
+        if (identity.expiresAt <= clock() + 30_000 && !await member(row, true)) return null;
         const next = key(), now = clock();
         if (!await store.rotate(sid, hash, digest(next), now, now + lifetime)) return { stale: true };
-        return access(sid, user.id, next);
+        return access(sid, identity.profile.id, next);
     }
     async function logout(sid, value, token, origin) {
         if (!valid(sid)) return false;
@@ -131,7 +161,7 @@ function createBrowserSessions({ store, secret, issuer, clock = Date.now, member
         for (const [sid, entry] of cache) if (entry.until <= now) cache.delete(sid);
         await store.sweep(now);
     }
-    return { start, verify, userFor, refresh, logout, sweep };
+    return { start, issueLogin, redeemLogin, verify, userFor, refresh, logout, sweep };
 }
 
 module.exports = { createBrowserSessions, lifetime };

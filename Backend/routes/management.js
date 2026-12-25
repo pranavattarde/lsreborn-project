@@ -20,9 +20,10 @@ function canReview(user, department) {
 }
 
 router.use((req, res, next) => {
-    // Police records require current guild roles, including after a role removal.
-    const refreshRoles = /^\/pd(?:\/|$)/i.test(req.path) || /^\/(audit|settings)\/?$/i.test(req.path) ||
-        req.body?.formName === 'pd';
+    // Dashboard reads share the short per-session membership cache. A decision,
+    // settings change, audit read or explicit refresh always rechecks Discord.
+    const refreshRoles = !['GET','HEAD'].includes(req.method) ||
+        /^\/audit\/?$/i.test(req.path) || req.query.refresh === '1';
     return isAuthenticated(req, res, next, { refreshRoles });
 });
 router.get('/audit', adminOnly, async (req, res) => {
@@ -126,7 +127,7 @@ for (const department of departments) {
     router.put('/' + department + '/:id', permitted, async (req, res) => {
         const { id } = req.params;
         const { status, reason = '', interviewAt } = req.body || {};
-        if (!/^[1-9]\d{0,9}$/.test(id) || !['approved', 'rejected'].includes(status)
+        if (!/^[1-9]\d{0,9}$/.test(id) || Number(id)>2147483647 || !['approved', 'rejected'].includes(status)
             || typeof reason !== 'string' || reason.length > 1500) {
             return res.status(400).json({ message: 'Invalid application ID, decision or review reason.' });
         }
@@ -142,7 +143,9 @@ for (const department of departments) {
                         interviewAt,icName:app.character_name,discordId:app.discord_id});
                 } : null);
             if (!changed) return res.status(409).json({ message: 'Only pending applications from other people can be reviewed. Refresh to check the current decision.' });
-            const delivery = await pdInterview.send(id);
+            // The appointment is already committed. A slow Discord channel
+            // must not make staff think the scheduling request failed.
+            const delivery = await pdInterview.sendAfterApproval(id);
             return res.json({ success: true, discordUpdated: delivery === 'sent', interviewDelivery: delivery });
         }
         // "reason" is the player's answer to "Why join PD?" and must survive review.

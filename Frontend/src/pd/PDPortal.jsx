@@ -29,6 +29,8 @@ function Workspace({ user, children }) {
   const access = departmentAccess(user, data.access);
   const gameReader = data.workspace === 'live' && (data.access != null || import.meta.env.VITE_PD_GAME_READER === 'true');
   return <PDContext.Provider value={{ ...ctx, workspace: data.workspace, gameReader, access }}>
+    {access.rankUnavailable && <Problem error={{ message: 'FiveM rank verification is delayed. Assignments are paused.' }}
+      action="Retry rank check" retry={() => { ctx.setMdtIssue(''); refresh(); }} />}
     {data.workspace === 'website' && <p className="pd-mode"><i />Website testing <span>PD changes stay here. FiveM, Discord and Google Sheets are disconnected.</span></p>}
     {data.workspace === 'department' && <p className="pd-mode"><i />Live department <span>Interview results and dismissals queue public Discord notices. FiveM sync is off.</span></p>}
     {children(access)}

@@ -2,8 +2,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, ArrowUp, Loader2 } from 'lucide-react';
 import { motion as Motion, MotionConfig, useScroll, useReducedMotion } from 'framer-motion';
-import { currentUser, finishDiscordLogin, getAuthToken, signOut, startDiscordLogin } from './auth';
-import { canOpenPD, canReviewDepartments } from './pd/access';
+import { currentUser, finishDiscordLogin, hasSession, pendingLogin, signOut, startDiscordLogin } from './auth';
+import { canOpenPD, canReviewDepartments, canReviewPD } from './pd/access';
 
 // Import Components
 import Header from './components/Header';
@@ -114,6 +114,8 @@ export default function App() {
   const { scrollYProgress } = useScroll();
   const reducedMotion = useReducedMotion();
   const [notice, setNotice] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [retrying, setRetrying] = useState(false);
   const authAttempt = useRef(0);
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -143,25 +145,36 @@ export default function App() {
     document.getElementById('current-view')?.focus({ preventScroll: true });
   }, [page]);
 
-  const checkAuthStatus = useCallback(async (initial = false) => {
+  const checkAuthStatus = useCallback(async (initial = false, destination) => {
     const attempt = ++authAttempt.current;
     try {
-      const result = initial ? await finishDiscordLogin() : {};
+      const result = initial || pendingLogin() ? await finishDiscordLogin() : {};
       if (attempt !== authAttempt.current) return false;
-      if (result.page) setPage(result.page);
-      const hadToken = !!getAuthToken();
-      const profile = await currentUser();
+      if (result.page) {
+        setPage(result.page);
+        if (result.page === 'pd' && result.hash?.startsWith('#')) {
+          window.history.replaceState({}, '', '/pd' + result.hash);
+        }
+      }
+      const hadSession = hasSession();
+      const target = result.page || destination || (initial && pageFromLocation());
+      const profile = await currentUser({ refreshRoles: target === 'pd' || staff.has(target) });
       if (attempt !== authAttempt.current) return false;
       setUser(profile);
-      setNotice(result.notice || (hadToken && !profile ? 'Session expired. Please log in again.' : ''));
+      setAuthError('');
+      setNotice(result.notice || (hadSession && !profile ? 'Session expired. Please log in again.' : ''));
       return !!profile;
-    } catch {
+    } catch (err) {
       if (attempt === authAttempt.current) {
-        setNotice(getAuthToken() ? 'Unable to verify Discord right now. Please retry.' : 'Unable to complete sign-in. Please log in again.');
+        setNotice('');
+        setAuthError(err.auth ? err.message : 'The sign-in service did not respond. Please retry.');
       }
       return false;
     } finally {
-      if (attempt === authAttempt.current) setAuthLoading(false);
+      if (attempt === authAttempt.current) {
+        setAuthLoading(false);
+        setRetrying(false);
+      }
     }
   }, [setPage]);
 
@@ -189,6 +202,8 @@ export default function App() {
   const handleLogout = () => {
     authAttempt.current += 1;
     setNotice('');
+    setAuthError('');
+    setRetrying(false);
     signOut().catch(() => setNotice('Signed out of this tab. The server could not confirm session revocation.'));
     setUser(null);
     setPage('home');
@@ -196,15 +211,21 @@ export default function App() {
 
   const navigate = async destination => {
     if (!privatePages.has(destination)) return setPage(destination);
-    if (getAuthToken()) {
-      if (await checkAuthStatus()) return setPage(destination);
-      if (getAuthToken()) return; // A transient error leaves a retry action in the notice.
+    if (hasSession() || pendingLogin()) {
+      if (await checkAuthStatus(false, destination)) return setPage(destination);
+      if (hasSession() || pendingLogin()) return;
     }
     setLoginPage(destination);
   };
 
   const canReview = user && (user.isStaff || canReviewDepartments(user));
   const policePortal = page === 'pd' && canOpenPD(user);
+  const restoring = privatePages.has(page) && !user && authError;
+  function retrySignIn() {
+    if (retrying) return;
+    setRetrying(true);
+    checkAuthStatus(false, page);
+  }
   const ownNavigation = page === 'home' || policePortal;
   const isForm = forms.has(page);
   const renderCurrentPage = () => {
@@ -223,8 +244,10 @@ export default function App() {
       );
     }
 
-    const permissionKey = [user?.id, user?.isStaff, user?.isAdmin, user?.isPDLead, user?.isEMSLead, user?.isPDManagement,
-      user?.isPDHR, user?.isSALE, user?.canAccessPD, user?.canManagePD].join('/');
+    // Refreshes can normalize old role aliases without changing privileges.
+    // Keep an open application mounted unless the effective access changes.
+    const permissionKey = [user?.id, !!user?.isStaff, !!user?.isAdmin, !!user?.isEMSLead, !!user?.isPDManagement,
+      canOpenPD(user), canReviewPD(user)].join('/');
     const pageMap = {
       home: <HomePage user={user} navigate={navigate} canReview={canReview}
         login={() => setLoginPage('home')} logout={handleLogout} />,
@@ -241,10 +264,26 @@ export default function App() {
       dashboard: <StaffDashboard key={permissionKey} user={user} setPage={setPage} onLogout={handleLogout} />,
       'job-dashboard': <JobManagement key={permissionKey} user={user} />,
       pd: <React.Suspense fallback={<div className="py-32 text-center" role="status">Opening PD portal…</div>}>
-        <PDPortal key={permissionKey} user={user} setPage={setPage} onLogout={handleLogout} />
+        <PDPortal key={permissionKey} user={user} setPage={navigate} onLogout={handleLogout} />
       </React.Suspense>
     };
 
+    if (restoring) {
+      return (
+        <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
+          <Card className="text-center max-w-lg mx-auto">
+            <h2 className="text-2xl font-bold text-cyan-400 mb-4">Session check interrupted</h2>
+            <p role="alert" className="text-gray-300 mb-6">{authError}</p>
+            <button type="button" disabled={retrying} onClick={retrySignIn} className="apply-btn inline-flex disabled:opacity-50">
+              {retrying ? 'Checking session…' : 'Retry session check'}
+            </button>
+            <button type="button" disabled={retrying} onClick={() => setLoginPage(page)} className="block mx-auto mt-4 text-cyan-300">
+              Sign in with Discord
+            </button>
+          </Card>
+        </div>
+      );
+    }
     if (privatePages.has(page) && !user) {
       return (
         <div className="py-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-20">
@@ -264,6 +303,9 @@ export default function App() {
           <Card className="text-center max-w-lg mx-auto">
             <h2 className="text-2xl font-bold text-red-500 mb-4">Restricted Access</h2>
             <p className="text-gray-300 mb-6">{page === 'pd' ? 'Sign in with a Discord account that has a police department role.' : 'You do not have the required permissions to view the Staff Dashboard.'}</p>
+            <button type="button" disabled={retrying} onClick={retrySignIn} className="block mx-auto mb-4 text-cyan-300">
+              {retrying ? 'Checking roles…' : 'Recheck Discord roles'}
+            </button>
             <AnimatedButton onClick={() => setPage('home')} className="bg-gray-700">Return Home</AnimatedButton>
           </Card>
         </div>
@@ -297,11 +339,11 @@ export default function App() {
             user={user} canReview={canReview} navigate={navigate}
             login={() => setLoginPage(page)} logout={handleLogout} /></>}
           <LoginModal isOpen={!!loginPage} destination={loginPage} onClose={() => setLoginPage(null)} />
-          {notice && (
+          {!restoring && (notice || authError) && (
             <div role="status" className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-max max-w-[90vw] px-4 py-3 bg-gray-900 text-white border border-cyan-500/30 rounded-xl">
-              {notice}
-              {getAuthToken() && <button onClick={() => checkAuthStatus()} className="ml-3 text-cyan-300">Retry</button>}
-              <button onClick={() => setNotice('')} aria-label="Dismiss" className="ml-3 text-gray-300">×</button>
+              {authError || notice}
+              {authError && <button disabled={retrying} onClick={retrySignIn} className="ml-3 text-cyan-300">{retrying ? 'Checking…' : 'Retry'}</button>}
+              <button onClick={() => { setNotice(''); setAuthError(''); }} aria-label="Dismiss" className="ml-3 text-gray-300">×</button>
             </div>
           )}
           <div id="current-view" tabIndex={-1} key={page} className={page === 'home' || policePortal ? '' :

@@ -38,8 +38,10 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
         }
         throw Error('unexpected external request');
     });
+    let membershipUnavailable=false;
     t.mock.method(sessions,'userFor',async(key,{refreshRoles}={})=>{
         calls.push(refreshRoles);
+        if(membershipUnavailable)throw new Error('simulated membership interruption');
         return key ? {id:key[0]==='a'?manager:'100000000000000002',inGuild:true,isAdmin:true,isPDManagement:key[0]!=='c'}:null;
     });
     t.mock.method(discord,'configured',()=>true);
@@ -156,8 +158,21 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
         body:JSON.stringify({status:'approved',interviewAt}),
     });
     assert.equal((await approve('2020-01-01T03:00')).status,400);
-    const scheduled=await approve('2099-08-12T12:40');
-    assert.equal(scheduled.status,200);
+    for (const [path,force] of [['/pd',false],['/settings',false],['/pd?refresh=1',true],['/audit',true]]) {
+        const result=await client('http://127.0.0.1:'+server.address().port+'/api/management'+path,{
+            headers:{Authorization:'Bearer '+'a'.repeat(43)}});
+        assert.equal(result.status,200);
+        assert.equal(calls.at(-1),force);
+    }
+    membershipUnavailable=true;
+    assert.equal((await approve('2099-08-12T12:40')).status,503);
+    assert.equal(calls.at(-1),true);
+    assert.equal((await db.query('SELECT status FROM pd_applications WHERE id=3'))[0][0].status,'pending');
+    assert.equal(posts.length,1);
+    membershipUnavailable=false;
+    const approvals=await Promise.all([approve('2099-08-12T12:40'),approve('2099-08-12T12:40')]);
+    assert.deepEqual(approvals.map(r=>r.status).sort(),[200,409]);
+    const scheduled=approvals.find(r=>r.status===200);
     assert.equal((await scheduled.json()).interviewDelivery,'sent');
     assert.equal(posts.length,2);
     assert.deepEqual(posts[1].allowed_mentions.users,[a]);
@@ -177,4 +192,31 @@ test('two PD managers, one callsign, one interview outcome, durable delivery, di
     await db.query("UPDATE pd_applications SET interview_delivery='pending' WHERE id=3");
     assert.equal(await scheduler.send(3),'superseded');
     assert.equal(posts.length,2);
+
+    // Restarts can reclaim a lost GET, but not an unacknowledged Discord POST.
+    await db.query(`INSERT INTO pd_applications (id,character_name,discord_id,status,interview_at,interview_delivery,interview_retry_at)
+        VALUES (7,'Preflight',?,'approved','2099-08-12T12:40','sending',1),
+               (8,'No receipt',?,'approved','2099-08-12T12:40','posting',1)`,[manager,a]);
+    await scheduler.runOnce();
+    await scheduler.runOnce();
+    assert.equal(posts.length,3);
+    assert.deepEqual((await db.query('SELECT interview_delivery FROM pd_applications WHERE id IN (7,8) ORDER BY id'))[0]
+        .map(row=>row.interview_delivery),['sent','unconfirmed']);
+
+    // Two pending result announcements. Test a lost receipt and a rate limit.
+    const [lost,limited]=await delivery.claim('discord',2);
+    assert.ok(lost&&limited);
+    await delivery.finish(limited.event.id,'discord',limited.attempt,'discord_429',120000);
+    const [[wait]]=await db.query("SELECT state,due_ms FROM pd_delivery WHERE destination='discord' AND event_id=?",[limited.event.id]);
+    assert.equal(wait.state,'pending');
+    assert.ok(wait.due_ms>Date.now()+110000);
+    await db.query("UPDATE pd_delivery SET due_ms=0 WHERE destination='discord' AND event_id=?",[lost.event.id]);
+    assert.deepEqual(await delivery.claim('discord',1),[]);
+    const [[held]]=await db.query("SELECT state,issue FROM pd_delivery WHERE destination='discord' AND event_id=?",[lost.event.id]);
+    assert.deepEqual(held,{state:'blocked',issue:'discord_unavailable'});
+    await db.query("UPDATE pd_delivery SET due_ms=0 WHERE destination='discord' AND event_id=?",[limited.event.id]);
+    const [retry]=await delivery.claim('discord',1);
+    await delivery.finish(retry.event.id,'discord',retry.attempt,'discord_502');
+    assert.deepEqual(await delivery.claim('discord',1),[]);
+    assert.equal((await db.query("SELECT state FROM pd_delivery WHERE event_id=? AND destination='discord'",[retry.event.id]))[0][0].state,'blocked');
 });

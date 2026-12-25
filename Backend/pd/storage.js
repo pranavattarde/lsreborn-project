@@ -194,6 +194,12 @@ async function change(ctx,{ actorId, applicationId, action, subject, body, snaps
         body={...body,citizenId:officers.find(o=>o.discordId===id)?.citizenId||body.citizenId||'WEB_'+id};
     }
     const event=decision({actorId,subject,application,body,action,officers,pending,rows,cursor:gate.next_badge,gameEnabled:gameEnabled || Boolean(snapshot?.jobSync),websiteOnly});
+    if(native && action==='strike'){
+        const acl=require('./access');
+        requireThat(acl.lower(authorization?.access,event) &&
+            JSON.stringify(acl.rosterActor(authorization.user,ctx))===JSON.stringify(authorization.authority),
+            'Strikes require a verified higher rank.',403);
+    }
     if (pushSlot) {
         event.rehire=officers.some(o=>o.discordId===event.discordId && o.badge===event.badge) || action==='link';
         game.check(event,snapshot);
@@ -206,6 +212,9 @@ async function change(ctx,{ actorId, applicationId, action, subject, body, snaps
         requireThat((await game.invoke('checkJob',game.jobEvent(event))).ok,
             'The saved FiveM job could not be verified.',503);
     }
+    // Link-only edits must never confer a Discord role. A real appointment
+    // and its role change share one committed decision and FiveM confirmation.
+    if(pushSlot && ['appoint','assign','fire'].includes(action))event.roleChange=action==='fire'?'remove':'grant';
     if(action==='assign')event.action='link';
     if(application && !websiteOnly){
         const posting=application.interview_delivery==='posting';
@@ -230,6 +239,7 @@ async function change(ctx,{ actorId, applicationId, action, subject, body, snaps
     if(!websiteOnly){
         const destinations=[];
         if(pushSlot)destinations.push('native');
+        if(event.roleChange)destinations.push('sale');
         if(gameEnabled && action!=='decline')destinations.push('game');
         if(['appoint','fire','decline'].includes(action))destinations.push('discord');
         for(const target of destinations){
@@ -252,6 +262,13 @@ async function retry(id, actorId, authorization) {
     requireThat(!websiteOnly,'External deliveries are disabled in the test workspace.');
     return transaction(async conn => {
         if(native){
+            if(authorization?.access?.tier==='hr'){
+                const decision=await one(conn,'SELECT payload FROM pd_decisions WHERE event_id=? FOR UPDATE',[id]);
+                const event=decision && JSON.parse(decision.payload);
+                requireThat(event && ['appoint','decline','transfer','link','strike'].includes(event.action)
+                    && event.roleChange!=='remove','Only Management may retry this delivery.',403);
+                require('./access').requirePersonnel(authorization.access,event);
+            }
             const blocked=await one(conn,`SELECT e.payload FROM pd_decisions e JOIN pd_delivery d ON d.event_id=e.event_id
                 WHERE e.event_id=? AND d.destination='native' AND d.state='blocked' FOR UPDATE`,[id]);
             if(blocked)require('./access').requirePersonnel(authorization?.access,JSON.parse(blocked.payload));

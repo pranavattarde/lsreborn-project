@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { bearer } = require('../middleware/auth');
+const { bearer, unavailable, expired } = require('../middleware/auth');
 const { sessions } = require('../auth/sessions');
 const { getAllowedOrigins } = require('../origins');
 const { requireThat } = require('../pd/personnel');
@@ -74,11 +74,22 @@ if (native) {
     });
     bridge.post('/reconcile',async(req,res)=>res.json(await game.refreshJobs()));
     bridge.get('/status', async (req,res) => {
-        const data=await game.snapshot();
-        const registry=await book.read();
-        res.json({ writable:data.writable, positions:data.positions.length, registry:registry.imported,
-            jobSync:!!data.jobSync, matched:data.characters.filter(c=>c.syncStatus==='matched').length,
-            discord:await discord.channelReady(),roles:await discord.roleReadiness() });
+        // This private, bridge-authenticated diagnostic exposes counts only.
+        // A FiveM timeout must not mask a working application queue.
+        const channel=require('../pdInterview').destination();
+        const [data,registry,[queue],outcomes,invites,roles,saleRole]=await Promise.all([
+            game.invoke('roster').catch(()=>null),
+            book.read(),
+            require('../db').query(`SELECT interview_delivery,COUNT(*) AS total FROM pd_applications
+                WHERE status='approved' AND interview_at IS NOT NULL AND interview_delivery IS NOT NULL
+                GROUP BY interview_delivery`),
+            discord.channelReady(),channel ? discord.channelReady(channel) : 'unconfigured',discord.roleReadiness(),
+            require('../pd/saleRole').readiness()
+        ]);
+        res.json({ writable:!!data?.writable, positions:data?.positions?.length??null, registry:registry.imported,
+            jobSync:!!data?.jobSync, matched:data?.characters?.filter(c=>c.syncStatus==='matched').length??null,
+            discord:outcomes, interviewChannel:invites,roles,saleRole,
+            interviews:Object.fromEntries(queue.map(r=>[r.interview_delivery,Number(r.total)])) });
     });
     bridge.use((req,res)=>res.status(409).json({message:'The direct database connector is active.'}));
 }
@@ -102,13 +113,14 @@ router.use(async (req, res, next) => {
         requireThat(req.is('application/json'), 'JSON required.', 415);
     }
     try {
-        req.user = await sessions.userFor(bearer(req), { refreshRoles:write || req.path==='/workspace' });
-    } catch {
-        return res.status(503).json({message:'Cannot verify Discord membership. Try again shortly.'});
+        req.user = await sessions.userFor(bearer(req), { refreshRoles:write || req.query.refresh==='1' });
+    } catch (error) {
+        return unavailable(res,error,'pd_verify');
     }
-    requireThat(req.user, 'Please sign in with Discord.', 401);
+    if(!req.user)return expired(res);
     const tier=acl.tier(req.user);
-    requireThat(tier && (native||tier==='management'),'A police department role is required.',403);
+    if(!tier||(!native && tier!=='management'))return res.status(403).json({
+        code:'pd_role_required',message:'A police department role is required.'});
     req.pdTier=tier;
     next();
 });
@@ -119,9 +131,13 @@ router.use(async(req,res,next)=>{
         const read=['GET','HEAD'].includes(req.method);
         const shared=(read&&['/workspace','/game-roster'].includes(req.path)) || /^\/mdt(?:\/|$)/.test(req.path);
         const hr=(read&&req.path==='/state') || (req.method==='POST' &&
-            /^\/(?:interviews\/[1-9]\d*|game-roster\/[1-9]\d*|link|officers\/\d+\/transfer)$/.test(req.path));
+            /^\/(?:interviews\/[1-9]\d*|game-roster\/[1-9]\d*|link|officers\/\d+\/(?:transfer|strike)|events\/[a-f0-9]{24}\/retry)$/.test(req.path));
         requireThat(req.pdTier==='management'||shared||(req.pdTier==='hr'&&hr),'This action is not available to your PD role.',403);
-        const scoped=await game.accessFor(req.user);
+        // A negative interview result never changes a game assignment.
+        // Application decisions still require fresh Discord authorization.
+        const decline=req.method==='POST' && /^\/interviews\/[1-9]\d*$/.test(req.path) && req.body?.outcome==='decline';
+        const scoped=decline ? {access:acl.flags(req.pdTier,null)} :
+            await game.accessFor(req.user,{allowMissingRank:read && ['/workspace','/state'].includes(req.path)});
         req.pd={...scoped,user:req.user};
     }
     next();
@@ -180,7 +196,7 @@ router.get('/state', async (req,res) => {
             s.canManageOfficer=acl.lower(req.pd.access,s) && s.officer?.discordId!==req.user.id;
         }
         if(req.pdTier==='hr'){
-            state.history=state.history.filter(e=>['appoint','decline','transfer','link'].includes(e.action));
+            state.history=state.history.filter(e=>['appoint','decline','transfer','link','strike'].includes(e.action));
         }
         state.sync.game=false;
         state.sync.nativeRoster=true;

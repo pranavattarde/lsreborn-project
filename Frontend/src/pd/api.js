@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { authFetch, getAuthToken, sessionId } from '../auth';
+import { authFetch, getAuthToken, serviceMessage, sessionId } from '../auth';
 
 const api = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '') + '/api/pd';
 export const PDContext = createContext(null);
@@ -26,14 +26,16 @@ export function useRequest() {
     });
     const data = await response.json().catch(() => null);
     const mdtDenied = path.startsWith('/mdt') && ['actor_unavailable', 'read_only', 'denied'].includes(data?.code);
-    if ((sessionId() || getAuthToken()) !== identity || response.status === 401 || (response.status === 403 && !mdtDenied)) {
+    const roleLost = response.status === 403 && (path.split('?')[0] === '/workspace' || data?.code === 'pd_role_required');
+    if ((sessionId() || getAuthToken()) !== identity || response.status === 401 || roleLost) {
       revoke();
       throw new Error('Your access has changed. Sign in again to check your role.');
     }
     if (!response.ok) {
-      const message = data?.error || data?.message;
-      const error = new Error(typeof message === 'string' ? message : 'The department service could not complete that request.');
-      if (response.status === 403 && mdtDenied) setMdtIssue(error.message);
+      const fallback = method === 'GET' ? 'The department service is temporarily unavailable. Please retry.' :
+        'No confirmation received. Check the latest record before trying again.';
+      const error = new Error(serviceMessage(response, data, typeof data?.error === 'string' ? data.error : fallback));
+      if (response.status === 403 && mdtDenied && method === 'GET') setMdtIssue(error.message);
       error.status = response.status;
       error.code = data?.code;
       throw error;
@@ -71,7 +73,7 @@ export function useResource(path) {
       let delay = 20000;
       try {
         if (background && paused()) return;
-        const data = await send(path, { signal });
+        const data = await send(path === '/workspace' && revision ? '/workspace?refresh=1' : path, { signal });
         if (!signal.aborted && (!background || !paused())) setSnapshot({ path, revision, data });
         if (data.sync?.pending) delay = 6000;
       } catch (error) {

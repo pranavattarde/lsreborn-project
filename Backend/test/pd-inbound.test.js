@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 
-test('confirmed job changes reserve unlinked identities and reconcile linked officers without outbound events', async t => {
+test('confirmed game changes only enqueue SALE updates for verified Discord ownership changes', async t => {
     Object.assign(process.env, { NODE_ENV: 'test', PD_WORKSPACE: 'live', PD_MDT_TRANSPORT: 'bridge',
         PD_NATIVE_ROSTER: 'true', PD_BACKUP_ENABLED: 'false', LSR_GOV_ENABLED: 'false' });
     const sql = new DatabaseSync(':memory:');
@@ -75,6 +75,7 @@ test('confirmed job changes reserve unlinked identities and reconcile linked off
     });
     const pending = JSON.stringify({id:'delivery',callsign:'260',previous:{callsign:'270'},citizenId:unit.citizenId});
     await db.query('INSERT INTO pd_decisions(seq_no,event_id,payload) VALUES(1,?,?)',['delivery',pending]);
+    await db.query('UPDATE pd_registry SET revision=1 WHERE id=1');
     await db.query("INSERT INTO pd_delivery(event_id,destination,state,attempts,due_ms) VALUES('delivery','native','pending',0,0)");
     assert.equal((await apply([unit])).changed,0);
     await db.query("UPDATE pd_delivery SET state='sent'");
@@ -90,6 +91,8 @@ test('confirmed job changes reserve unlinked identities and reconcile linked off
     assert.equal((await apply([promote])).changed,1);
     assert.equal((await read('260')).officer.strikes,2);
     assert.equal((await read('260')).officer.badge,1015);
-    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM pd_delivery').get().n,1);
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM pd_delivery').get().n,3);
+    const roles=sql.prepare("SELECT payload FROM pd_delivery JOIN pd_decisions USING(event_id) WHERE destination='sale' ORDER BY seq_no").all();
+    assert.deepEqual(roles.map(r=>{const e=JSON.parse(r.payload);return [e.discordId,e.roleChange];}),[[discord,'remove'],[discord,'grant']]);
     assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM pd_native_identity').get().n,0);
 });

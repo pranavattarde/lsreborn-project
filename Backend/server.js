@@ -19,6 +19,8 @@ const routers = {
 const app = express();
 const origins = getAllowedOrigins();
 app.set('trust proxy', process.env.RENDER === 'true' ? 1 : false);
+const release = /^[0-9a-f]{40}$/i.test(process.env.RENDER_GIT_COMMIT || '')
+    ? process.env.RENDER_GIT_COMMIT.slice(0, 10) : null;
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: origins, credentials: true }));
 app.use(cookieParser());
@@ -71,9 +73,13 @@ function initialize() {
     })().finally(() => { pending = null; });
     return pending;
 }
-app.get(['/', '/healthz'], (req, res) => res.json({ status: 'running', database: initialized ? 'ready' : 'unavailable' }));
+app.get(['/', '/healthz'], (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (release) res.set('X-LSR-Version',release);
+    res.json({ status:'running', database: initialized ? 'ready' : 'unavailable' });
+});
 app.get(['/readyz', '/db-test'], (req, res) => {
-    res.status(initialized ? 200 : 503).json({ ready: initialized });
+    res.set('Cache-Control','no-store').status(initialized ? 200 : 503).json({ ready: initialized });
 });
 function unavailable(res) {
     return res.set('Retry-After', '15').status(503).json({
@@ -94,6 +100,12 @@ app.use((err, req, res, next) => {
     if (err.type === 'entity.parse.failed') return res.status(400).json({ message: 'Invalid JSON.' });
     if (err.publicMessage) return res.status(err.status).json({ message: err.publicMessage });
     console.error('Request failed', req.method, req.baseUrl, err.code || 'internal error');
+    // One broken socket or an exhausted checkout cannot establish that
+    // every route is down. Probe the pool before taking the API offline.
+    if (db.isPostgres && /^(08|57P0|25P03|EPIPE|ECONNRESET|ETIMEDOUT|ECONNREFUSED)/.test(err.code)) {
+        if (!pending && !stopped) void initialize();
+        return unavailable(res);
+    }
     if ((db.isPostgres && /^(08|57P0|28P01|3D000|42P01)/.test(err.code)) ||
         ['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','ETIMEDOUT','PROTOCOL_CONNECTION_LOST',
         'ER_BAD_DB_ERROR','ER_ACCESS_DENIED_ERROR','ER_NO_SUCH_TABLE','HANDSHAKE_SSL_ERROR'].includes(err.code)) {

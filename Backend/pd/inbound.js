@@ -69,7 +69,7 @@ async function reconcile(data) {
     const duplicateNames = duplicates(active, p => name(p.icName));
     const timestamp = Date.parse(data.updatedAt);
     return require('./storage').locked(async ctx => {
-        const { conn, b, officers, pending } = ctx;
+        const { conn, b, officers, pending, gate } = ctx;
         if (!b.imported) return result;
         if (Number.isFinite(timestamp)) {
             // Different workers may finish their HTTP requests out of order.
@@ -129,6 +129,17 @@ async function reconcile(data) {
                 department: target.department, rank: target.rank, callsign: sign, row: target.row
             };
             await saveOwner(conn, owner, event);
+            // A confirmed game-side departure or return may affect an
+            // already-linked account. Never infer a Discord ID from a name.
+            if (owner?.discordId && (fired || action==='link')) {
+                event.roleChange=fired?'remove':'grant';
+                gate.revision++;
+                await conn.query('UPDATE pd_registry SET revision=? WHERE id=1',[gate.revision]);
+                await conn.query('INSERT INTO pd_decisions(seq_no,event_id,payload) VALUES(?,?,?)',
+                    [gate.revision,event.id,JSON.stringify(event)]);
+                await conn.query("INSERT INTO pd_delivery(event_id,destination,state,attempts,due_ms) VALUES(?,'sale','pending',0,0)",
+                    [event.id]);
+            }
             book.updateAssignment(b.tabs, event);
             const updated = owner || { citizenId: cid, badge, discordId: '' };
             Object.assign(updated, { icName: p.icName, callsign: fired ? null : sign,
